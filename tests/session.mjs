@@ -48,7 +48,17 @@ const store = {
     },
   },
 };
-globalThis.DFL = { Router: { WindowStore: store } };
+let dismissals = 0;
+globalThis.DFL = {
+  Router: { WindowStore: store },
+  Navigation: {
+    CloseSideMenus() {
+      dismissals++;
+    },
+  },
+  Focusable: (props) => React.createElement("div", props),
+  DialogButton: (props) => React.createElement("button", props),
+};
 window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit =
   {
     connect(version, name) {
@@ -97,10 +107,49 @@ async function change(label, value) {
     field.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
 }
-test("single live browser survives PiP, menu closure and expansion", async () => {
+test("quick launch moves by row vertically and column horizontally", async () => {
   app = plugin();
   await render();
+  document.querySelector("button").focus();
+  for (const [key, expected] of [
+    ["ArrowDown", "Twitch"],
+    ["ArrowRight", "Plex"],
+    ["ArrowUp", "YouTube"],
+    ["ArrowLeft", "Stremio"],
+  ]) {
+    document.activeElement.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    assert.equal(document.activeElement.textContent, expected);
+    assert.equal(
+      document.activeElement.parentElement.getAttribute("flow-children"),
+      "horizontal",
+    );
+  }
+});
+test("tiny plugin window opens fullscreen and reapplies bounds after Steam resets them", async () => {
+  Object.assign(window, { innerWidth: 1, innerHeight: 1 });
   await click("Stremio");
+  assert.equal(dismissals, 1);
+  assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
+  bounds.push([0, 0, 1, 1]);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
+  Object.assign(window, { innerWidth: 320, innerHeight: 720 });
+  Object.defineProperty(window, "screen", {
+    value: { width: 1920, height: 1080 },
+    configurable: true,
+  });
+  await click("Resume fullscreen");
+  assert.deepEqual(bounds.at(-1), [0, 0, 1920, 1080]);
+  Object.assign(window.screen, { width: 1280, height: 800 });
+  window.dispatchEvent(new window.Event("resize"));
+});
+test("single live browser survives PiP, menu closure and expansion", async () => {
   await render(false);
   assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
   await render();

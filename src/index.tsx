@@ -38,10 +38,14 @@ type Api = {
 declare const DFL: {
   Router?: { WindowStore?: { GamepadUIMainWindowInstance?: Host } };
   findModuleChild?(fn: (m: unknown) => unknown): unknown;
-  ButtonItem?: React.ComponentType<{
+  Navigation?: { CloseSideMenus?(): void };
+  Focusable?: React.ComponentType<
+    React.HTMLAttributes<HTMLDivElement> & { "flow-children"?: string }
+  >;
+  DialogButton?: React.ComponentType<{
     onClick: () => void;
     children: React.ReactNode;
-    layout: string;
+    style: React.CSSProperties;
   }>;
 };
 declare global {
@@ -73,25 +77,26 @@ function address(raw: string) {
   return url.href;
 }
 
-function rectangle(
-  state: State,
-  panel: boolean,
-): [number, number, number, number] {
-  const w = window.innerWidth || 1280,
-    h = window.innerHeight || 800;
-  const available = panel ? Math.max(1, w - 350) : w;
-  if (state.mode === "browse") return [0, 0, available, h];
+// The plugin may run in Steam's tiny background window, not the game viewport.
+function rectangle(state: State): [number, number, number, number] {
+  const screen = window.screen;
+  const valid =
+    screen?.width >= 640 &&
+    screen?.height >= 360 &&
+    screen.width >= screen.height;
+  const [w, h] = valid ? [screen.width, screen.height] : [1280, 800];
+  if (state.mode === "browse") return [0, 0, w, h];
   const width = Math.max(
     1,
     Math.min(
       Math.round((w * state.size) / 100),
-      available - 24,
+      w - 24,
       Math.floor(((h - 24) * 16) / 9),
     ),
   );
   const height = Math.round((width * 9) / 16);
   return [
-    state.corner % 2 ? available - width - 12 : 12,
+    state.corner % 2 ? w - width - 12 : 12,
     state.corner >= 2 ? h - height - 12 : 12,
     width,
     height,
@@ -110,7 +115,7 @@ class Session {
     size: 32,
   };
   private view?: View;
-  private panel = false;
+  private retries: number[] = [];
   private revision = 0;
   private writes = Promise.resolve();
   private listeners = new Set<() => void>();
@@ -149,20 +154,35 @@ class Session {
       .catch(() => this.update({ notice: "Preferences could not be saved." }));
     this.layout();
   }
-  showPanel(value: boolean) {
-    this.panel = value;
+  private cancelRetries() {
+    this.retries.forEach((id) => window.clearTimeout(id));
+    this.retries = [];
+  }
+  present() {
+    if (!this.view) return;
+    this.cancelRetries();
+    try {
+      DFL.Navigation?.CloseSideMenus?.();
+    } catch {
+      /* B also dismisses Quick Access. */
+    }
     this.layout();
+    // Steam can reset the initial bounds while the native view and menu transition settle.
+    if (this.view)
+      this.retries = [100, 400, 1200].map((ms) =>
+        window.setTimeout(this.layout, ms),
+      );
   }
   layout = () => {
     if (!this.view) return;
     try {
       const b = this.view.GetBrowser(),
         pip = this.state.mode === "pip";
-      b.SetBounds(...rectangle(this.state, this.panel));
+      b.SetVisible(true);
+      b.SetBounds(...rectangle(this.state));
       b.SetIgnoreInputEvents?.(pip);
       b.SetIgnoreMouseEvents?.(pip);
       b.SetAcceptsInput?.(!pip);
-      b.SetVisible(true);
       if (pip && !b.SetIgnoreInputEvents && !b.SetAcceptsInput)
         this.update({
           notice:
@@ -191,7 +211,7 @@ class Session {
       this.view ??= host.CreateBrowserView("decksurf-main");
       this.view.LoadURL(url);
       this.update({ mode: "browse", address: url, notice: "", volume: 100 });
-      this.layout();
+      this.present();
     } catch {
       this.close("Steam could not open this page.");
     }
@@ -202,7 +222,7 @@ class Session {
       mode: this.state.mode === "pip" ? "browse" : "pip",
       notice: "",
     });
-    this.layout();
+    this.present();
   }
   navigate(key: "GoBack" | "GoForward" | "Reload") {
     const b = this.view?.GetBrowser();
@@ -234,6 +254,7 @@ class Session {
     }
   }
   close(notice = "") {
+    this.cancelRetries();
     const old = this.view;
     this.view = undefined;
     try {
@@ -258,6 +279,32 @@ class Boundary extends R.Component<
   }
 }
 
+// Keyboard fallback for native buttons. Steam handles controller focus via Group.
+function moveFocus(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (event.defaultPrevented || !event.key.startsWith("Arrow")) return;
+  const target = event.target as HTMLElement;
+  const rows = Array.from(event.currentTarget.children)
+    .map((child) =>
+      child.matches("button,input")
+        ? [child as HTMLElement]
+        : Array.from(child.querySelectorAll<HTMLElement>("button,input")),
+    )
+    .filter((row) => row.length);
+  const y = rows.findIndex((row) => row.includes(target));
+  if (y < 0) return;
+  const x = rows[y].indexOf(target);
+  const dy = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+  if (!dy && target.tagName === "INPUT") return;
+  const row = rows[y + dy];
+  const next = dy
+    ? row?.[Math.min(x, (row?.length ?? 0) - 1)]
+    : rows[y][x + (event.key === "ArrowRight" ? 1 : -1)];
+  if (!next) return;
+  event.preventDefault();
+  event.stopPropagation();
+  next.focus();
+}
+
 function Panel({
   session: s,
   native = false,
@@ -267,15 +314,20 @@ function Panel({
 }) {
   const state = R.useSyncExternalStore(s.subscribe, s.snapshot);
   const [draft, setDraft] = R.useState("");
-  R.useEffect(() => {
-    s.showPanel(true);
-    return () => s.showPanel(false);
-  }, [s]);
+  const Group = (native && DFL.Focusable) || "div";
   const active = state.mode !== "closed";
   const button = (label: string, action: () => void, primary = false) => {
-    const DeckButton = native && DFL.ButtonItem;
+    const DeckButton = native && DFL.DialogButton;
     return DeckButton ? (
-      <DeckButton layout="below" onClick={action}>
+      <DeckButton
+        style={{
+          width: "100%",
+          minWidth: 0,
+          overflowWrap: "anywhere",
+          padding: "7px 4px",
+        }}
+        onClick={action}
+      >
         {label}
       </DeckButton>
     ) : (
@@ -299,7 +351,7 @@ function Panel({
   };
   const pair: React.CSSProperties = {
     display: "grid",
-    gridTemplateColumns: "1fr 1fr",
+    gridTemplateColumns: "repeat(2,minmax(0,1fr))",
     gap: 6,
   };
   function bookmark() {
@@ -316,7 +368,9 @@ function Panel({
     }
   }
   return (
-    <section
+    <Group
+      flow-children="vertical"
+      onKeyDown={moveFocus}
       style={{
         display: "grid",
         gap: 8,
@@ -341,6 +395,13 @@ function Panel({
         <small>
           {active ? "Launch address · one live tab" : "Gaming Mode browser"}
         </small>
+        {active && (
+          <div>
+            <small>
+              Requested {rectangle(state).slice(2).join(" × ")} · alpha 2
+            </small>
+          </div>
+        )}
       </div>
       {state.notice && (
         <div role="status" style={{ color: "#ffdc99" }}>
@@ -354,12 +415,16 @@ function Panel({
             () => s.toggle(),
             true,
           )}
-          <div style={pair}>
+          {state.mode === "browse" &&
+            button("Resume fullscreen", () => s.present())}
+          <Group flow-children="horizontal" style={pair}>
             {button("Back", () => s.navigate("GoBack"))}
             {button("Forward", () => s.navigate("GoForward"))}
+          </Group>
+          <Group flow-children="horizontal" style={pair}>
             {button("Reload", () => s.navigate("Reload"))}
             {button("Close tab", () => s.close())}
-          </div>
+          </Group>
           {state.mode === "pip" && (
             <>
               {button("Corner · " + corners[state.corner], () =>
@@ -394,13 +459,15 @@ function Panel({
         </>
       )}
       <strong>Quick launch</strong>
-      <div style={pair}>
-        {sites.map(([label, url]) => (
-          <R.Fragment key={label}>
-            {button(label, () => s.open(url), label === "Stremio")}
-          </R.Fragment>
-        ))}
-      </div>
+      {[0, 2].map((start) => (
+        <Group key={start} flow-children="horizontal" style={pair}>
+          {sites.slice(start, start + 2).map(([label, url]) => (
+            <R.Fragment key={label}>
+              {button(label, () => s.open(url), label === "Stremio")}
+            </R.Fragment>
+          ))}
+        </Group>
+      ))}
       <input
         aria-label="Web address"
         style={{ padding: 10, borderRadius: 6, minWidth: 0 }}
@@ -414,15 +481,16 @@ function Panel({
       <small>
         Steam + X for typing. Opening a page replaces the current tab.
       </small>
-      <div style={pair}>
+      <Group flow-children="horizontal" style={pair}>
         {button("Open", () => s.open(draft))}
         {button("Bookmark", bookmark)}
-      </div>
+      </Group>
       <small>
         Bookmarks save the typed or launch address locally. Avoid private links.
       </small>
       {state.bookmarks.map((url) => (
-        <div
+        <Group
+          flow-children="horizontal"
           key={url}
           style={{ ...pair, gridTemplateColumns: "minmax(0,1fr) auto" }}
         >
@@ -430,9 +498,9 @@ function Panel({
           {button("Remove", () =>
             s.save({ bookmarks: state.bookmarks.filter((u) => u !== url) }),
           )}
-        </div>
+        </Group>
       ))}
-    </section>
+    </Group>
   );
 }
 
@@ -462,15 +530,15 @@ export default function DeckSurf() {
   const api = bridge.connect(2, "DeckSurf");
   const session = new Session(api);
   const useComposition = compositionHook();
-  function Surface() {
-    useComposition?.(1);
+  function Surface({ pip }: { pip: boolean }) {
+    useComposition?.(pip ? 1 : 2);
     return null;
   }
   function Overlay() {
     const state = R.useSyncExternalStore(session.subscribe, session.snapshot);
     return state.mode === "closed" ? null : (
       <Boundary fallback={null}>
-        <Surface />
+        <Surface pip={state.mode === "pip"} />
       </Boundary>
     );
   }

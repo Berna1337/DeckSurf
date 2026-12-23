@@ -2,6 +2,12 @@
 
 A single-tab Steam Deck Gaming Mode browser prototype. The Quick Access panel controls a Steam BrowserView. Switching between browsing and picture-in-picture changes the bounds and requests a change in input handling on the same live view.
 
+## Alpha 2
+
+Opening a site requests fullscreen and dismisses Quick Access. If the menu stays open, press B. Use touch or a mouse to start playback. Reopen DeckSurf and choose **Picture in picture**. Choose **Expand browser** to interact again or **Resume fullscreen** to reapply the display bounds without navigating. The size under the hostname is the requested size, not confirmation that Steam displayed it.
+
+Quick launch groups buttons in horizontal pairs. Down moves from Stremio to Twitch. Right moves from Stremio to YouTube.
+
 ## Install the alpha
 
 1. Keep other PiP plugins disabled for the first test. Download the versioned DeckSurf ZIP to the Deck and leave it zipped.
