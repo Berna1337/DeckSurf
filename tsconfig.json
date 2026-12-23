@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "jsx": "react",
+    "jsxFactory": "React.createElement",
+    "jsxFragmentFactory": "React.Fragment",
+    "strict": true,
+    "skipLibCheck": true,
+    "outDir": "dist",
+    "noEmitOnError": true,
+    "noUnusedLocals": true
+  },
+  "include": ["src"]
+}

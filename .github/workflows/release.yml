@@ -1,0 +1,60 @@
+name: Publish DeckSurf prerelease
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['package.json', '.github/workflows/release.yml']
+permissions:
+  contents: read
+concurrency: decksurf-release
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run package
+      - id: version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          sha256sum "DeckSurf-$version.zip" > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: |
+            DeckSurf-*.zip
+            SHA256SUMS
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          sha256sum -c SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists. Skipping publication."
+            exit 0
+          fi
+          gh release create "$TAG" "DeckSurf-${TAG#v}.zip" SHA256SUMS \
+            --target "$GITHUB_SHA" --prerelease --title "DeckSurf $TAG" \
+            --notes "Install the DeckSurf ZIP through Decky Developer settings. Steam Deck hardware and Stremio playback remain unverified."

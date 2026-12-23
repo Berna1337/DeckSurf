@@ -1,0 +1,18 @@
+{
+  "name": "decksurf",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test tests/*.mjs && python3 -m unittest discover -s tests",
+    "package": "npm test && python3 scripts/package.py"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "jsdom": "29.1.1",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,157 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import React, { act } from "react";
+const dom = new JSDOM('<div id="app"></div>', { url: "https://deck.test" });
+const { window } = dom;
+Object.assign(globalThis, {
+  window,
+  document: window.document,
+  SP_REACT: React,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
+const { createRoot } = await import("react-dom/client");
+const { default: plugin } = await import("../dist/index.js");
+let loads = [],
+  inputs = [],
+  bounds = [],
+  destroyed = 0,
+  views = 0,
+  overlay,
+  writes = [],
+  scripts = [];
+const browser = {
+  SetAcceptsInput(v) {
+    assert.equal(this, browser);
+    inputs.push(v);
+  },
+  SetBounds(...args) {
+    bounds.push(args);
+  },
+  SetVisible(v) {
+    assert.equal(v, true);
+  },
+  ExecuteJavascript(code) {
+    scripts.push(code);
+  },
+};
+const store = {
+  GamepadUIMainWindowInstance: {
+    CreateBrowserView() {
+      views++;
+      return {
+        GetBrowser: () => browser,
+        LoadURL: (url) => loads.push(url),
+        Destroy: () => destroyed++,
+      };
+    },
+  },
+};
+globalThis.DFL = { Router: { WindowStore: store } };
+window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit =
+  {
+    connect(version, name) {
+      assert.equal(name, "DeckSurf");
+      return {
+        routerHook: {
+          addGlobalComponent: (_, c) => (overlay = c),
+          removeGlobalComponent: () => (overlay = null),
+        },
+        async call(method, prefs) {
+          if (method === "read_preferences")
+            return { size: 32, corner: 1, bookmarks: [] };
+          writes.push(prefs);
+        },
+      };
+    },
+  };
+const root = createRoot(document.querySelector("#app"));
+let app;
+async function render(panel = true) {
+  await act(async () =>
+    root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(overlay),
+        panel ? app.content : null,
+      ),
+    ),
+  );
+}
+async function click(label) {
+  const button = [...document.querySelectorAll("button")].find((b) =>
+    b.textContent.startsWith(label),
+  );
+  assert.ok(button, label);
+  await act(async () => button.click());
+}
+async function change(label, value) {
+  const field = document.querySelector('[aria-label="' + label + '"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    ).set.call(field, value);
+    field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+}
+test("single live browser survives PiP, menu closure and expansion", async () => {
+  app = plugin();
+  await render();
+  await click("Stremio");
+  await render(false);
+  assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
+  await render();
+  await click("Picture in picture");
+  await render(false);
+  assert.equal(inputs.at(-1), false);
+  assert.deepEqual(bounds.at(-1), [858, 12, 410, 231]);
+  await render();
+  await click("Corner");
+  await change("Width", "40");
+  await change("Volume", "60");
+  assert.match(scripts.at(-1), /volume=0.6/);
+  assert.equal(writes.at(-1).size, 40);
+  await click("Expand");
+  assert.equal(inputs.at(-1), true);
+  assert.deepEqual(loads, ["https://web.stremio.com/"]);
+  assert.equal(views, 1);
+  assert.equal(destroyed, 0);
+  await click("Close tab");
+  assert.equal(destroyed, 1);
+});
+test("rejects invalid URLs and stores only deliberate bookmarks", async () => {
+  for (const raw of [
+    "http://example.org",
+    "file:///tmp/x",
+    "javascript:alert(1)",
+    "https://user:pass@example.org",
+  ]) {
+    await change("Web address", raw);
+    await click("Open");
+    assert.equal(loads.length, 1);
+  }
+  await change("Web address", "example.org");
+  await click("Open");
+  assert.equal(loads.at(-1), "https://example.org/");
+  assert.deepEqual(writes.at(-1).bookmarks, []);
+  await click("Bookmark");
+  assert.deepEqual(writes.at(-1).bookmarks, ["https://example.org/"]);
+  await click("Remove");
+  assert.deepEqual(writes.at(-1).bookmarks, []);
+  await click("Close tab");
+});
+test("missing Steam view reports failure and dismount cleans up", async () => {
+  DFL.Router.WindowStore = {};
+  await click("Stremio");
+  assert.match(document.body.textContent, /BrowserView unavailable/);
+  DFL.Router.WindowStore = store;
+  await click("Stremio");
+  await act(async () => root.unmount());
+  app.onDismount();
+  assert.equal(overlay, null);
+  assert.equal(destroyed, views);
+  window.close();
+});

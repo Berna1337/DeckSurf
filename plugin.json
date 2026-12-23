@@ -1,0 +1,10 @@
+{
+  "name": "DeckSurf",
+  "author": "DeckSurf Contributors",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["browser", "overlay", "pip"],
+    "description": "A single-tab Gaming Mode browser with a resizable picture-in-picture view."
+  }
+}
