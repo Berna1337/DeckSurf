@@ -23,8 +23,6 @@ Object.assign(globalThis, {
 Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
 const { createRoot } = await import("react-dom/client");
 const { default: plugin } = await import("../dist/index.js");
-const stremioCalls = [];
-let startResult = "online";
 let canZoom = true;
 const scales = [];
 let loads = [],
@@ -106,12 +104,6 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
           removeGlobalComponent: () => (overlay = null),
         },
         async call(method, prefs, ...args) {
-          if (method === "stremio") {
-            stremioCalls.push(args[0]);
-            return { start: startResult, force: "requested", auto: "restored" }[
-              args[0]
-            ];
-          }
           if (method === "player_audio") {
             if (args[0] !== null) player.level = args[0];
             if (args[1] !== null) player.muted = args[1];
@@ -191,6 +183,11 @@ test("direct PiP survives panel dismissal without releasing the overlay", async 
     value: { width: 3840, height: 2160 },
   });
   await click("Stremio");
+  assert.equal(loads.at(-1), "https://web.stremio.com/");
+  assert.doesNotMatch(
+    document.body.textContent,
+    /Stremio Service|Retry with transcoding|Restore automatic playback/,
+  );
   assert.equal(dismissals, 0);
   assert.match(document.body.textContent, /Native/);
   assert.match(document.body.textContent, /Expand to fullscreen/);
@@ -413,69 +410,6 @@ test("missing composition API is visible and does not prevent navigation", async
   assert.match(document.body.textContent, /No overlay API/);
   await click("Close tab");
   host.CompositionStateStore = original;
-});
-test("Stremio controls are opt-in and keep the live view", async () => {
-  await click("YouTube");
-  assert.doesNotMatch(document.body.textContent, /Retry with transcoding/);
-  await click("Close tab");
-  await click("Stremio");
-  const count = loads.length;
-  assert.deepEqual(stremioCalls, []);
-  await click("Start Stremio Service");
-  await click("Retry with transcoding");
-  assert.match(document.body.textContent, /Transcoding requested/);
-  await click("Restore automatic playback");
-  assert.deepEqual(stremioCalls, ["start", "force", "auto"]);
-  assert.equal(loads.length, count);
-  await click("Close tab");
-});
-
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
-test("player flag stays on Stremio and preserves encoded routes", () => {
-  const script = readFileSync("main.py", "utf8")
-    .split('_STREMIO = r"""')[1]
-    .split('"""')[0];
-  const route = "#/player/a%3Fb%26c%2F?x=%2B&x=a%20b";
-  const location = {
-    hash: route,
-    origin: "https://web.stremio.com.example.org",
-    replace(hash) {
-      this.hash = hash;
-    },
-  };
-  const run = (force) =>
-    runInNewContext(script.replace("FORCE_FLAG", String(force)), {
-      location,
-      URLSearchParams,
-    });
-  assert.equal(run(true), "player");
-  assert.equal(location.hash, route);
-  location.origin = "https://web.stremio.com";
-  location.hash = "#/settings";
-  assert.equal(run(true), "player");
-  for (const hash of [route, "#/player/test"]) {
-    location.hash = hash;
-    assert.equal(run(true), "requested");
-    assert.equal(
-      location.hash,
-      hash + (hash.includes("?") ? "&" : "?") + "forceTranscoding=1",
-    );
-    assert.equal(run(true), "unchanged");
-    assert.equal(run(false), "restored");
-    assert.equal(location.hash, hash);
-  }
-});
-test("server startup failures are distinct from a missing package", async () => {
-  await click("Stremio");
-  startResult = "exit:1";
-  await click("Start Stremio Service");
-  assert.match(document.body.textContent, /server exited \(code 1\)/);
-  startResult = "missing";
-  await click("Start Stremio Service");
-  assert.match(document.body.textContent, /cannot find com.stremio.Service/);
-  startResult = "online";
-  await click("Close tab");
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = {};

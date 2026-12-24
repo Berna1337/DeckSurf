@@ -1,6 +1,5 @@
 """DeckSurf only persists explicitly bookmarked pages and layout preferences."""
 import asyncio
-import os
 import re
 import json
 from pathlib import Path
@@ -36,8 +35,6 @@ class Plugin:
         folder.mkdir(parents=True, exist_ok=True)
         self.lock = asyncio.Lock()
         self.http = self.ws = self.token = None
-        self.service_lock = asyncio.Lock()
-        self.service_process = None
         self.serial = 0
         self.path = folder / "preferences.json"
 
@@ -99,51 +96,6 @@ class Plugin:
         if type(data.get("level")) is not int or not 0 <= data["level"] <= 100:
             return None
         return {"found": True, "level": data["level"], "muted": data.get("muted") is True}
-
-    async def stremio(self, token, action):
-        if not self.ws or token != self.token:
-            return "unavailable"
-        if action == "start":
-            async with self.service_lock:
-                if await service_ready():
-                    return "online"
-                if os.geteuid() == 0:
-                    return "root"
-                if self.service_process is None or self.service_process.returncode is not None:
-                    env = flatpak_env()
-                    try:
-                        command = await server_command(env)
-                        if not command:
-                            return "missing"
-                        if self.token != token:
-                            return "unavailable"
-                        self.service_process = await asyncio.create_subprocess_exec(
-                            *command, env=env, cwd="/", start_new_session=True,
-                            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-                            stderr=asyncio.subprocess.DEVNULL)
-                    except (OSError, asyncio.TimeoutError):
-                        return "flatpak"
-                deadline = asyncio.get_running_loop().time() + 10
-                while asyncio.get_running_loop().time() < deadline:
-                    await asyncio.sleep(.35)
-                    if await service_ready():
-                        return "started"
-                    code = self.service_process.returncode
-                    if code is not None:
-                        return f"exit:{code}"
-                return "waiting"
-        if action not in ("force", "auto"):
-            return "unavailable"
-        if action == "force" and not await service_ready():
-            return "offline"
-        result = await self._request(token, "Runtime.evaluate", {
-            "expression": _STREMIO.replace("FORCE_FLAG", json.dumps(action == "force")),
-            "returnByValue": True,
-        })
-        status = (result or {}).get("result", {}).get("value")
-        if status in ("player", "unchanged", "requested", "restored"):
-            return status
-        return "unavailable"
 
     async def _request(self, token, method, params):
         async with self.lock:
@@ -219,80 +171,5 @@ _PLAYER = r"""
   if (level !== null) media.volume = level / 100;
   if (mute !== null) media.muted = mute;
   return {found:true, muted:media.muted, level:Math.round(media.volume*100)};
-})()
-"""
-
-
-def flatpak_env():
-    # Decky may inherit the system service's runtime directory and bundled libraries.
-    runtime = f"/run/user/{os.geteuid()}"
-    return {
-        "HOME": os.environ.get("DECKY_USER_HOME") or os.path.expanduser("~"),
-        "USER": os.environ.get("DECKY_USER") or os.environ.get("USER", "deck"),
-        "PATH": "/usr/bin:/bin",
-        "XDG_RUNTIME_DIR": runtime,
-        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
-        "LANG": "C.UTF-8",
-    }
-
-
-# Discover installs can be per-user or system-wide. Let Flatpak resolve both.
-# Run only the packaged server, avoiding desktop display and tray dependencies.
-_SERVERS = (
-    ("com.stremio.Service", "/app/share/stremio-service/stremio-runtime",
-     "/app/share/stremio-service/server.js"),
-    ("com.stremio.Stremio", "/app/bin/node", "/app/libexec/stremio/server.js"),
-)
-
-
-async def server_command(env):
-    for app, runtime, script in _SERVERS:
-        info = await asyncio.create_subprocess_exec(
-            "/usr/bin/flatpak", "info", "--show-location", app,
-            cwd="/", env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-        try:
-            _, error = await asyncio.wait_for(info.communicate(), 2)
-        except asyncio.TimeoutError:
-            if info.returncode is None:
-                info.kill()
-            await info.wait()
-            raise
-        if info.returncode == 0:
-            return ("/usr/bin/flatpak", "run", "--command=" + runtime,
-                    "--env=FFMPEG_BIN=/usr/bin/ffmpeg", "--env=FFPROBE_BIN=/usr/bin/ffprobe",
-                    app, script)
-        if b"not installed" not in error:
-            raise OSError("Flatpak lookup failed")
-    return None
-
-
-async def service_ready():
-    try:
-        import aiohttp
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.8)) as client:
-            async with client.get("http://127.0.0.1:11470/settings", allow_redirects=False) as response:
-                if response.status != 200:
-                    return False
-                data = await response.json(content_type=None)
-                return isinstance(data, dict) and isinstance(data.get("values"), dict) and ("baseUrl" in data or isinstance(data.get("options"), list))
-    except Exception:
-        return False
-
-
-# Keep the potentially sensitive player path entirely inside the page.
-_STREMIO = r"""
-(() => {
-  if (location.origin !== "https://web.stremio.com" || !location.hash.startsWith("#/player/"))
-    return "player";
-  const force = FORCE_FLAG;
-  const hash = location.hash;
-  const index = hash.indexOf("?");
-  const path = index < 0 ? hash : hash.slice(0, index);
-  const fields = index < 0 ? [] : hash.slice(index + 1).split("&");
-  const kept = fields.filter(f => !new URLSearchParams(f).has("forceTranscoding"));
-  if ((kept.length !== fields.length) === force) return "unchanged";
-  if (force) kept.push("forceTranscoding=1");
-  location.replace(path + (kept.length ? "?" + kept.join("&") : ""));
-  return force ? "requested" : "restored";
 })()
 """

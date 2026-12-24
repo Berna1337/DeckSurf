@@ -65,7 +65,6 @@ type Api = {
     level: number | null,
     mute: boolean | null,
   ): Promise<AudioReport | null>;
-  call(method: "stremio", token: string, action: string): Promise<string>;
   call(method: "read_preferences"): Promise<Preferences>;
   call(method: string, ...args: unknown[]): Promise<boolean>;
 };
@@ -279,52 +278,6 @@ class Session {
       this.refresh();
     } catch {
       this.close("Steam could not load this page.");
-    }
-  }
-  private pendingService?: string;
-  async stremio(action: "start" | "force" | "auto") {
-    const token = this.token;
-    if (this.pendingService === token) return;
-    if (!this.connected)
-      return this.update({
-        notice: "Browser controls unavailable. Reopen Stremio.",
-      });
-    this.pendingService = token;
-    this.update({
-      notice:
-        action === "start"
-          ? "Connecting to Stremio Service…"
-          : "Updating playback…",
-    });
-    const messages: Record<string, string> = {
-      online: "Local service online. Confirm Stremio Settings shows Connected.",
-      started: "Service started. Reload Stremio once, then open the video.",
-      missing:
-        "Flatpak cannot find com.stremio.Service or com.stremio.Stremio for this Steam user.",
-      root: "Decky is running this plugin as root. Server launch blocked.",
-      flatpak: "DeckSurf could not run Flatpak or read the installed apps.",
-      waiting:
-        "Server is running but port 11470 has not responded. Press Start again to recheck.",
-      offline: "Start Stremio Service first.",
-      player: "Open a video in Stremio Web first.",
-      unchanged: "That playback mode is already selected.",
-      requested:
-        "Transcoding requested. If silent, check Stremio Settings shows the local server connected.",
-      restored: "Automatic playback requested.",
-    };
-    try {
-      const status = await this.api.call("stremio", token, action);
-      if (token === this.token)
-        this.update({
-          notice: /^exit:-?\d{1,3}$/.test(status)
-            ? `Stremio server exited (code ${status.slice(5)}) before port 11470 was ready.`
-            : messages[status] || "Stremio controls unavailable.",
-        });
-    } catch {
-      if (token === this.token)
-        this.update({ notice: "Could not reach Stremio controls." });
-    } finally {
-      if (this.pendingService === token) this.pendingService = undefined;
     }
   }
   toggleHidden() {
@@ -800,7 +753,7 @@ function Panel({
         </small>
         {active && (
           <div>
-            <small>{s.diagnostic} · alpha 9</small>
+            <small>{s.diagnostic} · alpha 10</small>
           </div>
         )}
       </div>
@@ -842,19 +795,6 @@ function Panel({
           )}
         </>
       )}
-      {active &&
-        new URL(state.address).origin === "https://web.stremio.com" && (
-          <>
-            <strong>Stremio · silent audio?</strong>
-            {button("Start Stremio Service", () => void s.stremio("start"))}
-            <small>
-              Use the local server in Stremio Settings. Switching modes may
-              restart this video.
-            </small>
-            {button("Retry with transcoding", () => void s.stremio("force"))}
-            {button("Restore automatic playback", () => void s.stremio("auto"))}
-          </>
-        )}
       {state.notice && (
         <div role="status" style={{ color: "#ffdc99" }}>
           {state.notice}
