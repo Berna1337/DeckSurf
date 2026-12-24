@@ -18,7 +18,7 @@ def clean(data):
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.hostname or parts.username is not None:
             raise ValueError("HTTPS bookmarks only")
-    corner = data.get("corner", 1)
+    corner = data.get("corner", 0)
     size = data.get("size", 32)
     if corner not in range(4) or size not in range(20, 46):
         raise ValueError("Invalid layout")

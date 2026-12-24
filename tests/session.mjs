@@ -21,25 +21,15 @@ let loads = [],
   overlay,
   writes = [],
   scripts = [];
-let callback;
-const keys = [],
-  focus = [];
-window.SteamClient = {
-  Input: {
-    RegisterForControllerStateChanges(fn) {
-      callback = fn;
-      return {
-        unregister() {
-          callback = undefined;
-        },
-      };
-    },
-    ControllerKeyboardSetKeyState(key, down) {
-      keys.push([key, down]);
-    },
-  },
-};
+const requests = [],
+  releases = [],
+  stacking = [];
+const focus = [];
+const viewport = { innerWidth: 1280, innerHeight: 800 };
 const browser = {
+  SetWindowStackingOrder(level) {
+    stacking.push(level);
+  },
   SetFocus(value) {
     focus.push(value);
   },
@@ -59,6 +49,15 @@ const browser = {
 };
 const store = {
   GamepadUIMainWindowInstance: {
+    BrowserWindow: viewport,
+    CompositionStateStore: {
+      AddMinimumCompositionStateRequest(...args) {
+        requests.push(args);
+      },
+      RemoveMinimumCompositionStateRequest(...args) {
+        releases.push(args);
+      },
+    },
     CreateBrowserView() {
       views++;
       return {
@@ -152,45 +151,74 @@ test("quick launch moves by row vertically and column horizontally", async () =>
     );
   }
 });
-test("tiny plugin window opens fullscreen and reapplies bounds after Steam resets them", async () => {
+test("direct PiP survives panel dismissal without releasing the overlay", async () => {
   Object.assign(window, { innerWidth: 1, innerHeight: 1 });
-  await click("Stremio");
-  assert.equal(dismissals, 1);
-  assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
-  bounds.push([0, 0, 1, 1]);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
-  Object.assign(window, { innerWidth: 320, innerHeight: 720 });
   Object.defineProperty(window, "screen", {
-    value: { width: 1920, height: 1080 },
-    configurable: true,
+    value: { width: 3840, height: 2160 },
   });
-  await click("Resume fullscreen");
-  assert.deepEqual(bounds.at(-1), [0, 0, 1920, 1080]);
-  Object.assign(window.screen, { width: 1280, height: 800 });
-  window.dispatchEvent(new window.Event("resize"));
-});
-test("single live browser survives PiP, menu closure and expansion", async () => {
+  await click("Stremio");
+  assert.equal(dismissals, 0);
+  assert.match(document.body.textContent, /Native/);
+  assert.doesNotMatch(
+    document.body.textContent,
+    /fullscreen|Expand browser|Zoom/,
+  );
+  assert.deepEqual(requests, [[1, "DeckSurf.PiP"]]);
+  assert.deepEqual(bounds.at(-1), [498, 12, 410, 231]);
+  assert.equal(inputs.at(-1), true);
+  await click("Return to game");
+  assert.equal(dismissals, 1);
   await render(false);
-  assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
-  await render();
-  await click("Picture in picture");
-  await render(false);
-  assert.equal(inputs.at(-1), false);
   assert.deepEqual(bounds.at(-1), [858, 12, 410, 231]);
+  assert.equal(inputs.at(-1), false);
+  assert.equal(stacking.at(-1), 1);
+  assert.equal(releases.length, 0);
+  bounds.push([0, 0, 1, 1]);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(bounds.at(-1), [858, 12, 410, 231]);
+  assert.equal(destroyed, 0);
   await render();
-  await click("Corner");
+});
+test("all four corners stay within Steam bounds with and without Quick Access", async () => {
+  for (const [w, h] of [
+    [1280, 800],
+    [960, 600],
+    [640, 360],
+    [1920, 1080],
+  ]) {
+    Object.assign(viewport, { innerWidth: w, innerHeight: h });
+    window.dispatchEvent(new window.Event("resize"));
+    for (const [i, name] of [
+      "Top left",
+      "Top right",
+      "Bottom left",
+      "Bottom right",
+    ].entries()) {
+      await click(name);
+      for (const panel of [true, false]) {
+        await render(panel);
+        const [x, y, width, height] = bounds.at(-1);
+        const right = panel ? Math.min(360, Math.round(w * 0.42)) : 0;
+        assert.equal(x, i % 2 ? w - right - width - 12 : 12);
+        assert.equal(y, i >= 2 ? h - height - 12 : 12);
+        assert.ok(
+          x >= 0 && y >= 0 && x + width <= w - right && y + height <= h,
+        );
+        assert.equal(inputs.at(-1), panel);
+      }
+      await render();
+    }
+  }
+  assert.equal(requests.length, 1);
+  assert.equal(views, 1);
+  assert.equal(loads.length, 1);
   await change("Width", "40");
   await change("Volume", "60");
   assert.match(scripts.at(-1), /volume=0.6/);
   assert.equal(writes.at(-1).size, 40);
-  await click("Expand");
-  assert.equal(inputs.at(-1), true);
-  assert.deepEqual(loads, ["https://web.stremio.com/"]);
-  assert.equal(views, 1);
-  assert.equal(destroyed, 0);
   await click("Close tab");
   assert.equal(destroyed, 1);
+  assert.deepEqual(releases, requests);
 });
 test("rejects invalid URLs and stores only deliberate bookmarks", async () => {
   for (const raw of [
@@ -213,81 +241,14 @@ test("rejects invalid URLs and stores only deliberate bookmarks", async () => {
   assert.deepEqual(writes.at(-1).bookmarks, []);
   await click("Close tab");
 });
-test("controller shortcuts are scoped to fullscreen and release modifiers", async () => {
+test("missing composition API is visible and does not prevent navigation", async () => {
+  const host = store.GamepadUIMainWindowInstance;
+  const original = host.CompositionStateStore;
+  delete host.CompositionStateStore;
   await click("YouTube");
-  await render(false);
-  const old = callback;
-  const pad = (ulButtons, sRightStickY = 0) =>
-    old([{ ulButtons, sRightStickY }]);
-  pad(128);
-  assert.deepEqual(keys, []);
-  pad(0);
-  pad(8);
-  pad(8);
-  pad(0);
-  assert.deepEqual(keys, [
-    [103, true],
-    [45, true],
-    [45, false],
-    [103, false],
-  ]);
-  pad(4);
-  pad(0);
-  pad(64);
-  pad(0);
-  pad(512);
-  pad(0);
-  pad(1024);
-  pad(0);
-  pad(128);
-  pad(0);
-  pad(0, -20000);
-  pad(0);
-  pad(0, 20000);
-  pad(0);
-  pad(1);
-  pad(0);
-  pad(2);
-  pad(0);
-  assert.deepEqual(
-    keys.filter((k) => k[1]).map((k) => k[0]),
-    [103, 45, 103, 46, 103, 39, 43, 101, 43, 40, 81, 82, 78, 75],
-  );
-  const count = keys.length;
-  DFL.getGamepadNavigationTrees = () => [
-    {
-      id: "virtual keyboard",
-      m_Root: { m_element: { ownerDocument: { hidden: false } } },
-    },
-  ];
-  pad(128);
-  assert.equal(keys.length, count);
-  delete DFL.getGamepadNavigationTrees;
-  pad(0);
-  const before = loads.length;
-  await act(async () => pad(16));
-  assert.equal(callback, undefined);
-  assert.equal(focus.at(-1), false);
-  assert.equal(inputs.at(-1), false);
-  assert.equal(loads.length, before);
-  pad(0);
-  pad(128);
-  assert.equal(keys.length, count);
-  await render();
-  await click("Expand");
-  await render(false);
-  assert.equal(focus.at(-1), true);
-  await render();
-  assert.equal(callback, undefined);
-  await click("Page down");
-  await render(false);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.deepEqual(keys.slice(-2), [
-    [78, true],
-    [78, false],
-  ]);
-  await render();
+  assert.match(document.body.textContent, /No overlay API/);
   await click("Close tab");
+  host.CompositionStateStore = original;
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = {};
@@ -299,5 +260,6 @@ test("missing Steam view reports failure and dismount cleans up", async () => {
   app.onDismount();
   assert.equal(overlay, null);
   assert.equal(destroyed, views);
+  assert.deepEqual(releases, requests);
   window.close();
 });

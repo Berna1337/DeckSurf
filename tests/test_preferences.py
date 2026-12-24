@@ -14,7 +14,7 @@ class Preferences(unittest.IsolatedAsyncioTestCase):
             plugin = main.Plugin()
             await plugin._main()
             await plugin.save_preferences({"bookmarks": ["https://example.org/"], "size": 37, "history": ["private"]})
-            self.assertEqual(await plugin.read_preferences(), {"bookmarks": ["https://example.org/"], "size": 37, "corner": 1})
+            self.assertEqual(await plugin.read_preferences(), {"bookmarks": ["https://example.org/"], "size": 37, "corner": 0})
             plugin.path.write_text("invalid")
             self.assertEqual(await plugin.read_preferences(), main.clean({}))
 
