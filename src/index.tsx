@@ -13,6 +13,18 @@ type State = Preferences & {
   volume: number;
   notice: string;
 };
+type AudioReport =
+  | { found: false }
+  | {
+      found: true;
+      level: number;
+      muted: boolean;
+      paused: boolean;
+      decoded: boolean | null;
+      aac: boolean;
+      ac3: boolean;
+      eac3: boolean;
+    };
 type Browser = {
   SetWindowStackingOrder?(order: number): void;
   SetFocus?(focused: boolean): void;
@@ -50,6 +62,11 @@ type Api = {
     addGlobalComponent(key: string, component: () => React.ReactNode): void;
     removeGlobalComponent(key: string): void;
   };
+  call(
+    method: "player_audio",
+    token: string,
+    level: number | null,
+  ): Promise<AudioReport | null>;
   call(method: "read_preferences"): Promise<Preferences>;
   call(method: string, ...args: unknown[]): Promise<boolean>;
 };
@@ -106,10 +123,16 @@ function area(host: Host | undefined, panel: boolean) {
   const valid =
     viewport && viewport.innerWidth >= 480 && viewport.innerHeight >= 270;
   const w = valid ? Math.floor(viewport.innerWidth) : 1280;
-  const h = valid ? Math.floor(viewport.innerHeight) : 800;
+  // Steam can publish a keyboard-reduced height even after the keyboard has closed.
+  const rawHeight = valid ? Math.floor(viewport.innerHeight) : 800;
+  const h =
+    w === 1280 && rawHeight < 720 && window.screen?.height !== 720
+      ? 800
+      : w === 1280 && rawHeight < 720
+        ? 720
+        : rawHeight;
   let left = 0,
-    right = panel ? Math.min(360, Math.round(w * 0.42)) : 0,
-    bottom = 0;
+    right = panel ? Math.min(360, Math.round(w * 0.42)) : 0;
   try {
     for (const tree of DFL.getGamepadNavigationTrees?.() ?? []) {
       const doc = tree.m_Root?.m_element?.ownerDocument;
@@ -127,33 +150,32 @@ function area(host: Host | undefined, panel: boolean) {
         win.innerWidth < w * 0.6
       )
         left = win.innerWidth;
-      if (tree.id === "virtual keyboard")
-        bottom = Math.min(300, Math.round(h * 0.45));
+      // Keyboard navigation trees remain mounted even when the keyboard is hidden.
     }
   } catch {
     /* Menu trees can disappear during a transition. */
   }
-  return { w, h, left, right, bottom };
+  return { w, h, left, right };
 }
 function rectangle(
   state: State,
   space: ReturnType<typeof area>,
 ): [number, number, number, number] {
-  const { w, h, left, right, bottom } = space;
+  const { w, h, left, right } = space;
   const room = Math.max(24, w - left - right);
-  if (state.mode === "fullscreen") return [left, 0, room, h - bottom];
+  if (state.mode === "fullscreen") return [left, 0, room, h];
   const width = Math.max(
     1,
     Math.min(
       Math.round((w * state.size) / 100),
       room - 24,
-      Math.floor(((h - bottom - 24) * 16) / 9),
+      Math.floor(((h - 24) * 16) / 9),
     ),
   );
   const height = Math.round((width * 9) / 16);
   return [
     left + (state.corner % 2 ? room - width - 12 : 12),
-    state.corner >= 2 ? h - bottom - height - 12 : 12,
+    state.corner >= 2 ? h - height - 12 : 12,
     width,
     height,
   ];
@@ -174,6 +196,8 @@ class Session {
   };
   private view?: View;
   private token = "";
+  private audioSeq = 0;
+  private audioTimer?: number;
   private connected = false;
   private binding = false;
   private scaleKey = "";
@@ -436,6 +460,8 @@ class Session {
       this.acquire();
       const fresh = !this.view;
       this.view ??= host.CreateBrowserView("decksurf-main");
+      this.audioSeq++;
+      window.clearTimeout(this.audioTimer);
       this.update({
         mode: fresh ? "pip" : this.state.mode,
         address: url,
@@ -460,27 +486,91 @@ class Session {
     }
   }
   volume(value: number) {
-    const b = this.view?.GetBrowser();
     const level = Math.min(100, Math.max(0, Math.round(value)));
-    try {
-      const run = b?.ExecuteJavascript ?? b?.RunJavascript;
-      if (!run) throw Error();
-      run.call(
-        b,
-        'document.querySelectorAll("video,audio").forEach(m=>{m.volume=' +
-          level / 100 +
-          "})",
-      );
-      this.update({
-        volume: level,
-        notice: "Applied to accessible media on this page.",
-      });
-    } catch {
-      this.update({ notice: "Use the website’s player volume." });
+    this.update({ volume: level });
+    window.clearTimeout(this.audioTimer);
+    this.audioSeq++;
+    this.audioTimer = window.setTimeout(() => void this.audio(level), 100);
+  }
+  async audio(level: number | null = null) {
+    window.clearTimeout(this.audioTimer);
+    const seq = ++this.audioSeq;
+    const token = this.token;
+    let report: AudioReport | null = null;
+    if (this.connected) {
+      try {
+        report = await this.api.call("player_audio", token, level);
+      } catch {}
     }
+    if (this.audioSeq !== seq || this.token !== token) return;
+    if (!report) {
+      if (level !== null) {
+        const b = this.view?.GetBrowser();
+        const run = b?.ExecuteJavascript ?? b?.RunJavascript;
+        if (run && Number.isInteger(level) && level >= 0 && level <= 100) {
+          try {
+            run.call(
+              b,
+              'document.querySelectorAll("video,audio").forEach(m=>{if(!m.paused){m.volume=' +
+                level / 100 +
+                ";m.muted=" +
+                (level === 0) +
+                "}})",
+            );
+            this.update({
+              notice: "Volume requested. Player state unavailable.",
+            });
+            return;
+          } catch {}
+        }
+      }
+      this.update({
+        notice: "Audio check unavailable. Try closing and reopening this tab.",
+      });
+      return;
+    }
+    if (!report.found) {
+      this.update({
+        notice: "No accessible player. Start playback and check again.",
+      });
+      return;
+    }
+    const codecs = [
+      report.aac ? "AAC" : "",
+      report.ac3 ? "AC-3" : "",
+      report.eac3 ? "E-AC-3" : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const decoded =
+      report.decoded === null
+        ? "Decode status unknown"
+        : report.decoded
+          ? "Audio decoded"
+          : "No decoded audio yet";
+    const hint =
+      report.muted || !report.level
+        ? "Try Unmute."
+        : !report.paused && report.decoded === false
+          ? "Try a different audio track or source."
+          : "";
+    this.update({
+      volume: report.level,
+      notice: [
+        report.paused ? "Paused" : "Playing",
+        report.muted ? "Muted" : report.level + "%",
+        decoded,
+        "Browser support: " + (codecs || "none of AAC, AC-3, E-AC-3"),
+        hint,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
   }
   close(notice = "") {
     this.cancelRetries();
+    this.audioSeq++;
+    window.clearTimeout(this.audioTimer);
     window.clearInterval(this.watch);
     this.watch = undefined;
     this.release();
@@ -647,7 +737,7 @@ function Panel({
         </small>
         {active && (
           <div>
-            <small>{s.diagnostic} · alpha 5</small>
+            <small>{s.diagnostic} · alpha 6</small>
           </div>
         )}
       </div>
@@ -735,6 +825,10 @@ function Panel({
               </label>
             </>
           )}
+          <Group flow-children="horizontal" style={pair}>
+            {button("Check audio", () => void s.audio())}
+            {button("Unmute", () => void s.audio(state.volume || 50))}
+          </Group>
           <label>
             Page volume · {state.volume}%
             <input

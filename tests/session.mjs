@@ -1,3 +1,13 @@
+let player = {
+  found: true,
+  level: 100,
+  muted: true,
+  paused: false,
+  decoded: false,
+  aac: true,
+  ac3: false,
+  eac3: false,
+};
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -93,6 +103,11 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
           removeGlobalComponent: () => (overlay = null),
         },
         async call(method, prefs, ...args) {
+          if (method === "player_audio") {
+            if (args[0] !== null)
+              player = { ...player, level: args[0], muted: args[0] === 0 };
+            return player;
+          }
           if (method === "bind_view") return canZoom;
           if (method === "release_view") return true;
           if (method === "scale_view") {
@@ -223,7 +238,11 @@ test("all four corners stay within Steam bounds with and without Quick Access", 
   assert.equal(loads.length, 1);
   await change("Width", "40");
   await change("Volume", "60");
-  assert.match(scripts.at(-1), /volume=0.6/);
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 150));
+  });
+  assert.equal(player.level, 60);
+  assert.equal(player.muted, false);
   assert.equal(writes.at(-1).size, 40);
   await click("Close tab");
   assert.equal(destroyed, 1);
@@ -265,6 +284,53 @@ test("fullscreen and PiP retain independent scales on one live page", async () =
   assert.equal(loads.length, count);
   await click("Close tab");
   assert.deepEqual(releases, requests);
+});
+test("stale keyboard tree never reserves a bottom strip", async () => {
+  DFL.getGamepadNavigationTrees = () => [
+    {
+      id: "virtual keyboard",
+      m_Root: {
+        m_element: {
+          ownerDocument: { hidden: false, defaultView: { innerHeight: 300 } },
+        },
+      },
+    },
+  ];
+  await click("Stremio");
+  await click("Expand to fullscreen");
+  await render(false);
+  for (const height of [800, 500, 400]) {
+    viewport.innerHeight = height;
+    await act(async () => window.dispatchEvent(new window.Event("resize")));
+    assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
+  }
+  await render();
+  await click("Back to PiP");
+  for (const position of ["Bottom left", "Bottom right"]) {
+    await click(position);
+    await render(false);
+    const [, y, , height] = bounds.at(-1);
+    assert.equal(y + height, 788);
+    await render();
+  }
+  viewport.innerHeight = 800;
+  delete DFL.getGamepadNavigationTrees;
+  await click("Close tab");
+});
+test("audio check is read-only and unmute handles a muted player at full volume", async () => {
+  await click("Stremio");
+  player = { ...player, level: 100, muted: true };
+  await click("Check audio");
+  assert.match(document.body.textContent, /Muted/);
+  assert.equal(player.muted, true);
+  await click("Unmute");
+  assert.equal(player.muted, false);
+  assert.match(document.body.textContent, /No decoded audio/);
+  assert.match(document.body.textContent, /Browser support: AAC/);
+  player = { ...player, decoded: true };
+  await click("Check audio");
+  assert.match(document.body.textContent, /Audio decoded/);
+  await click("Close tab");
 });
 test("no zoom service still loads the site and reports unavailable", async () => {
   canZoom = false;
