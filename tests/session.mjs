@@ -24,6 +24,8 @@ Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
 const { createRoot } = await import("react-dom/client");
 const { default: plugin } = await import("../dist/index.js");
 let canZoom = true;
+let release = { status: "current" };
+let staged = { status: "invalid" };
 const gameWrites = [];
 const closedTabs = [];
 let gameStreams = [
@@ -149,6 +151,11 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
           removeGlobalComponent: () => (overlay = null),
         },
         async call(method, prefs, ...args) {
+          if (method === "check_update") return release;
+          if (method === "prepare_update") {
+            assert.equal(prefs, release.version);
+            return staged;
+          }
           if (method === "game_audio") {
             if (prefs === undefined) return { streams: gameStreams };
             gameWrites.push([prefs, args[0]]);
@@ -710,6 +717,41 @@ test("a late browser connection loads only its own tab and never revives a close
   assertActive(current);
   await click("Close tab");
   assertActive(slow);
+  await click("Close tab");
+});
+test("updates require a verified package and only request Decky's confirmation", async () => {
+  const requests = [];
+  window.DeckyBackend = { call: async (...args) => requests.push(args) };
+  await click("Check for updates");
+  assert.match(document.body.textContent, /up to date/);
+  release = { status: "available", version: "0.1.0-alpha.17" };
+  await click("Check for updates");
+  await click("Update to");
+  assert.match(document.body.textContent, /Could not verify/);
+  staged = {
+    status: "ready",
+    artifact: "file:///tmp/DeckySurf-update.zip",
+    digest: "a".repeat(64),
+  };
+  await click("Check for updates");
+  assert.deepEqual(requests, []);
+  await click("Update to");
+  assert.deepEqual(requests, [
+    [
+      "utilities/install_plugin",
+      staged.artifact,
+      "DeckySurf",
+      release.version,
+      staged.digest,
+      2,
+    ],
+  ]);
+  delete window.DeckyBackend;
+  await click("Check for updates");
+  await click("Update to");
+  assert.match(document.body.textContent, /manual ZIP/);
+  await click("Google");
+  assert.equal(findButton("Check for updates"), undefined);
   await click("Close tab");
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {

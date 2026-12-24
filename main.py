@@ -1,5 +1,9 @@
 """DeckySurf only persists explicitly bookmarked pages and layout preferences."""
 import asyncio
+import hashlib
+import io
+import tempfile
+import zipfile
 import os
 import re
 import json
@@ -9,6 +13,81 @@ from urllib.parse import urlsplit
 import decky
 
 _CEF = "127.0.0.1:8080"
+
+
+_REPO = "Berna1337/DeckySurf"
+_RELEASES = f"https://api.github.com/repos/{_REPO}/releases?per_page=100"
+_MAX_ZIP = 8 * 1024 * 1024
+
+
+def version_key(version):
+    match = re.fullmatch(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-alpha\.(\d{1,6}))?", version)
+    if not match:
+        raise ValueError("Unknown version")
+    major, minor, patch, alpha = match.groups()
+    return int(major), int(minor), int(patch), alpha is None, int(alpha or 0)
+
+
+def latest_package(releases, installed):
+    current = version_key(installed)
+    if not isinstance(releases, list):
+        raise ValueError("Invalid response")
+    candidates = []
+    for release in releases:
+        tag = release.get("tag_name", "")
+        if release.get("draft") or not tag.startswith("v"):
+            continue
+        try:
+            key = version_key(tag[1:])
+        except ValueError:
+            continue
+        if key > current and not (current[3] and (not key[3] or release.get("prerelease"))):
+            candidates.append((key, release))
+    if not candidates:
+        return None
+    release = max(candidates, key=lambda pair: pair[0])[1]
+    version = release["tag_name"][1:]
+    name = f"DeckySurf-{version}.zip"
+    url = f"https://github.com/{_REPO}/releases/download/v{version}/{name}"
+    for asset in release.get("assets", []):
+        digest = asset.get("digest") or ""
+        if (asset.get("name") == name and asset.get("browser_download_url") == url
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", digest)):
+            return version, url, digest[7:]
+    raise ValueError("No verifiable release asset")
+
+
+async def github_bytes(url, limit):
+    import aiohttp
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18),
+                                     headers={"User-Agent": "DeckySurf-Updater"}) as client:
+        async with client.get(url) as response:
+            if response.status in (403, 429):
+                raise PermissionError("GitHub rate limit")
+            response.raise_for_status()
+            data = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                data.extend(chunk)
+                if len(data) > limit:
+                    raise ValueError("Download too large")
+            return bytes(data)
+
+
+def verify_package(data, version, digest):
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("Checksum mismatch")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        files = archive.infolist()
+        if (sum(entry.file_size for entry in files) > _MAX_ZIP * 4 or
+                len(files) != len(set(archive.namelist())) or
+                any(not f.startswith("DeckySurf/") or ".." in f.split("/") or "\\" in f
+                    for f in archive.namelist())):
+            raise ValueError("Invalid archive")
+        if (json.loads(archive.read("DeckySurf/plugin.json"))["name"] != "DeckySurf" or
+                json.loads(archive.read("DeckySurf/package.json"))["version"] != version or
+                not archive.getinfo("DeckySurf/main.py").file_size or
+                not archive.getinfo("DeckySurf/dist/index.js").file_size or archive.testzip()):
+            raise ValueError("Wrong plugin or version")
 
 
 def clean(data):
@@ -94,6 +173,8 @@ class Plugin:
     async def _main(self):
         folder = Path(decky.DECKY_PLUGIN_SETTINGS_DIR)
         folder.mkdir(parents=True, exist_ok=True)
+        self.update_lock = asyncio.Lock()
+        self.pending_update = None
         self.mix_lock = asyncio.Lock()
         self.views = {}
         self.unloading = False
@@ -120,6 +201,52 @@ class Plugin:
             views, self.views = self.views, {}
             await self._restore_game_audio()
         await asyncio.gather(*(view.close() for view in views.values()))
+
+    async def check_update(self):
+        async with self.update_lock:
+            self.pending_update = None
+            try:
+                package = Path(os.environ["DECKY_PLUGIN_DIR"]) / "package.json"
+                installed = json.loads(package.read_text(encoding="utf-8"))["version"]
+                releases = json.loads(await github_bytes(_RELEASES, 4 * 1024 * 1024))
+                self.pending_update = latest_package(releases, installed)
+                if not self.pending_update:
+                    return {"status": "current"}
+                return {"status": "available", "version": self.pending_update[0]}
+            except PermissionError:
+                return {"status": "limited"}
+            except ValueError:
+                return {"status": "invalid"}
+            except Exception:
+                return {"status": "offline"}
+
+    async def prepare_update(self, version):
+        # Only the release selected by the backend can be staged. Decky handles
+        # confirmation and installation, including an independent digest check.
+        async with self.update_lock:
+            if self.views or self.unloading:
+                return {"status": "busy"}
+            if not self.pending_update or version != self.pending_update[0]:
+                return {"status": "expired"}
+            _, url, digest = self.pending_update
+            try:
+                data = await github_bytes(url, _MAX_ZIP)
+                verify_package(data, version, digest)
+                folder = Path(os.environ["DECKY_PLUGIN_RUNTIME_DIR"])
+                folder.mkdir(parents=True, exist_ok=True)
+                target = folder / "DeckySurf-update.zip"
+                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                    try:
+                        tmp.write(data)
+                        tmp.close()
+                        os.replace(tmp.name, target)
+                    finally:
+                        Path(tmp.name).unlink(missing_ok=True)
+                return {"status": "ready", "artifact": "file://" + str(target), "digest": digest}
+            except (ValueError, KeyError, zipfile.BadZipFile):
+                return {"status": "invalid"}
+            except Exception:
+                return {"status": "failed"}
 
     async def bind_view(self, token):
         if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):

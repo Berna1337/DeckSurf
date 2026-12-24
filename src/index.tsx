@@ -72,7 +72,17 @@ type Host = {
 const owner = "DeckySurf.PiP";
 const notification = 1; // Steam draws the UI but leaves game input with the game.
 
+type UpdateResult = {
+  status: string;
+  version?: string;
+  artifact?: string;
+  digest?: string;
+};
 type Api = {
+  call(
+    method: "check_update" | "prepare_update",
+    version?: string,
+  ): Promise<UpdateResult>;
   routerHook: {
     addGlobalComponent(key: string, component: () => React.ReactNode): void;
     removeGlobalComponent(key: string): void;
@@ -111,6 +121,9 @@ declare const DFL: {
 };
 declare global {
   interface Window {
+    DeckyBackend?: {
+      call(route: string, ...args: unknown[]): Promise<unknown>;
+    };
     __DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit: {
       connect(v: number, name: string): Api;
     };
@@ -626,6 +639,33 @@ class Session {
       this.update({ notice: "Navigation unavailable on this Steam build." });
     }
   }
+  async checkUpdate() {
+    return this.api.call("check_update");
+  }
+  async installUpdate(version: string) {
+    const loader = window.DeckyBackend;
+    if (typeof loader?.call !== "function") return "unsupported";
+    const result = await this.api.call("prepare_update", version);
+    if (this.current) return "busy";
+    if (result.status !== "ready") return result.status;
+    if (
+      !result.artifact?.startsWith("file:///") ||
+      !result.artifact.endsWith("/DeckySurf-update.zip") ||
+      !result.digest ||
+      !/^[a-f0-9]{64}$/.test(result.digest)
+    )
+      return "invalid";
+    // Decky InstallType.UPDATE. This requests the prompt and never confirms it.
+    await loader.call(
+      "utilities/install_plugin",
+      result.artifact,
+      "DeckySurf",
+      version,
+      result.digest,
+      2,
+    );
+    return "prompt";
+  }
   private mixTimer?: number;
   private mixSeq = 0;
   async mixer(pick = true) {
@@ -876,6 +916,72 @@ function moveFocus(event: React.KeyboardEvent<HTMLDivElement>) {
   event.preventDefault();
   event.stopPropagation();
   next.focus();
+}
+
+function Updates({
+  session,
+  button,
+}: {
+  session: Session;
+  button: (
+    label: string,
+    action: () => void,
+    primary?: boolean,
+  ) => React.ReactNode;
+}) {
+  const [status, setStatus] = R.useState("");
+  const [version, setVersion] = R.useState("");
+  const busy = status === "checking" || status === "downloading";
+  async function run() {
+    if (busy) return;
+    if (version) {
+      setStatus("downloading");
+      try {
+        setStatus(await session.installUpdate(version));
+      } catch {
+        setStatus("failed");
+      }
+      setVersion("");
+    } else {
+      setStatus("checking");
+      try {
+        const result = await session.checkUpdate();
+        setVersion(result.version ?? "");
+        setStatus(result.status);
+      } catch {
+        setStatus("offline");
+      }
+    }
+  }
+  const messages: Record<string, string> = {
+    checking: "Checking GitHub…",
+    downloading: "Downloading and verifying…",
+    current: "DeckySurf is up to date.",
+    available: "Update available from GitHub.",
+    limited: "GitHub request limit reached. Try again later.",
+    invalid: "Could not verify the release. Installation stopped.",
+    busy: "Close all tabs before updating.",
+    expired: "Check for updates again.",
+    unsupported: "This Decky build needs a manual ZIP install.",
+    offline: "Could not check GitHub. Check your connection and retry.",
+    failed:
+      "Could not start the update. Try again or install the ZIP manually.",
+    prompt: "Confirm the update in Decky. If you cancelled, check again.",
+  };
+  return (
+    <>
+      {button(
+        busy
+          ? messages[status]
+          : version
+            ? "Update to " + version
+            : "Check for updates",
+        () => void run(),
+        !!version,
+      )}
+      {!busy && status && <small role="status">{messages[status]}</small>}
+    </>
+  );
 }
 
 function Panel({
@@ -1367,8 +1473,9 @@ function Panel({
           )}
         </>
       )}
+      {!active && <Updates session={s} button={button} />}
       <small style={{ color: "#9eb5c4", fontSize: 11 }}>
-        {active ? s.diagnostic + " · " : ""}alpha 15
+        {active ? s.diagnostic + " · " : ""}alpha 16
       </small>
     </Group>
   );
