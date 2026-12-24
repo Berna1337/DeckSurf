@@ -24,6 +24,10 @@ Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
 const { createRoot } = await import("react-dom/client");
 const { default: plugin } = await import("../dist/index.js");
 let canZoom = true;
+const gameWrites = [];
+let gameStreams = [
+  { name: "Game · #4", key: "game4", level: 80, muted: false },
+];
 const scales = [];
 let loads = [],
   inputs = [],
@@ -104,6 +108,11 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
           removeGlobalComponent: () => (overlay = null),
         },
         async call(method, prefs, ...args) {
+          if (method === "game_audio") {
+            if (prefs === undefined) return { streams: gameStreams };
+            gameWrites.push([prefs, args[0]]);
+            return { ok: true };
+          }
           if (method === "player_audio") {
             if (args[0] !== null) player.level = args[0];
             if (args[1] !== null) player.muted = args[1];
@@ -410,6 +419,33 @@ test("missing composition API is visible and does not prevent navigation", async
   assert.match(document.body.textContent, /No overlay API/);
   await click("Close tab");
   host.CompositionStateStore = original;
+});
+test("game and browser levels stay independent, including while hidden", async () => {
+  await click("YouTube");
+  await click("Choose game audio");
+  await click("Game · #4");
+  assert.deepEqual(gameWrites, []);
+  const before = player.level;
+  await click("Game −");
+  await click("Game −");
+  await act(async () => new Promise((r) => setTimeout(r, 160)));
+  assert.deepEqual(gameWrites, [["game4", 60]]);
+  assert.equal(player.level, before);
+  await click("Hide video");
+  await change("Volume", "45");
+  await click("Browser +");
+  await act(async () => new Promise((r) => setTimeout(r, 160)));
+  assert.equal(player.level, 55);
+  assert.equal(gameWrites.length, 1);
+  await change("Game volume", "33");
+  await act(async () => new Promise((r) => setTimeout(r, 160)));
+  assert.deepEqual(gameWrites.at(-1), ["game4", 33]);
+  await render(false);
+  gameStreams = [];
+  await render(true);
+  assert.match(document.body.textContent, /Start game audio/);
+  assert.equal(document.querySelector('[aria-label="Game volume"]'), null);
+  await click("Close tab");
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = {};

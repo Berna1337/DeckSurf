@@ -4,12 +4,17 @@ const React = SP_REACT;
 const R = React;
 type Preferences = { bookmarks: string[]; corner: number; size: number };
 type Mode = "closed" | "pip" | "fullscreen";
+type Stream = { key: string; name: string; level: number; muted: boolean };
+type MixResult = { streams?: Stream[]; ok?: boolean; error?: string };
 type State = Preferences & {
   mode: Mode;
   pipZoom: number;
   fullZoom: number;
   zoomStatus: "Connecting" | "Applying" | "Ready" | "Unavailable";
   address: string;
+  streams: Stream[] | null;
+  game?: Stream;
+  mixStatus: string;
   volume: number;
   muted: boolean;
   hidden: boolean;
@@ -65,6 +70,7 @@ type Api = {
     level: number | null,
     mute: boolean | null,
   ): Promise<AudioReport | null>;
+  call(method: "game_audio", key?: string, level?: number): Promise<MixResult>;
   call(method: "read_preferences"): Promise<Preferences>;
   call(method: string, ...args: unknown[]): Promise<boolean>;
 };
@@ -186,6 +192,8 @@ class Session {
     fullZoom: 100,
     zoomStatus: "Connecting",
     address: "",
+    streams: null,
+    mixStatus: "",
     volume: 100,
     muted: false,
     hidden: false,
@@ -346,6 +354,8 @@ class Session {
   }
   panel(open: boolean) {
     this.panelOpen = open;
+    if (open && this.state.game && this.mixTimer === undefined)
+      void this.mixer(false);
     if (open && this.connected && this.audioTimer === undefined)
       void this.audio();
     this.refresh();
@@ -513,6 +523,65 @@ class Session {
       this.update({ notice: "Navigation unavailable on this Steam build." });
     }
   }
+  private mixTimer?: number;
+  private mixSeq = 0;
+  async mixer(pick = true) {
+    if (this.mixTimer !== undefined) {
+      await new Promise((resolve) => window.setTimeout(resolve, 130));
+      if (!this.view || this.mixTimer !== undefined) return;
+    }
+    const seq = ++this.mixSeq;
+    const key = this.state.game?.key;
+    this.update({ mixStatus: "Reading game audio…", streams: null });
+    const result: MixResult = await this.api
+      .call("game_audio")
+      .catch(() => ({ error: "unavailable" }));
+    if (seq !== this.mixSeq) return;
+    if (!result?.streams)
+      return this.update({
+        game: undefined,
+        mixStatus: "SteamOS mixer unavailable. Browser volume still works.",
+      });
+    const game = result.streams.find((x) => x.key === key);
+    this.update({
+      game,
+      streams: pick || !game ? result.streams : null,
+      mixStatus: !result.streams.length
+        ? "Start game audio, then refresh."
+        : key && !game
+          ? "Game stream changed. Select it again."
+          : "",
+    });
+  }
+  gameVolume(value: number) {
+    const game = this.state.game;
+    if (!game) return;
+    const level = Math.min(100, Math.max(0, Math.round(value)));
+    const seq = ++this.mixSeq;
+    window.clearTimeout(this.mixTimer);
+    this.update({ game: { ...game, level }, mixStatus: "" });
+    this.mixTimer = window.setTimeout(async () => {
+      this.mixTimer = undefined;
+      const result: MixResult = await this.api
+        .call("game_audio", game.key, level)
+        .catch(() => ({ error: "unavailable" }));
+      if (seq === this.mixSeq && !result?.ok)
+        this.update({
+          game: undefined,
+          streams: null,
+          mixStatus:
+            result?.error === "gone"
+              ? "Game stream changed. Select it again."
+              : "Could not set game volume. Refresh the mixer.",
+        });
+    }, 120);
+  }
+  dismissMixer() {
+    this.mixSeq++;
+    window.clearTimeout(this.mixTimer);
+    this.mixTimer = undefined;
+    this.update({ streams: null, mixStatus: "", game: undefined });
+  }
   volume(value: number) {
     const level = Math.min(100, Math.max(0, Math.round(value)));
     this.update({ volume: level });
@@ -581,6 +650,7 @@ class Session {
     });
   }
   close(notice = "") {
+    this.dismissMixer();
     this.cancelRetries();
     this.audioSeq++;
     window.clearTimeout(this.audioTimer);
@@ -753,7 +823,7 @@ function Panel({
         </small>
         {active && (
           <div>
-            <small>{s.diagnostic} · alpha 10</small>
+            <small>{s.diagnostic} · alpha 11</small>
           </div>
         )}
       </div>
@@ -777,7 +847,7 @@ function Panel({
             )}
           </Group>
           <label>
-            Page volume · {state.volume}%
+            Browser volume · {state.volume}%
             <input
               aria-label="Volume"
               style={{ width: "100%" }}
@@ -788,6 +858,55 @@ function Panel({
               onChange={(e) => s.volume(+e.target.value)}
             />
           </label>
+          <Group flow-children="horizontal" style={pair}>
+            {button("Browser −", () => s.volume(state.volume - 10))}
+            {button("Browser +", () => s.volume(state.volume + 10))}
+          </Group>
+          {state.streams ? (
+            <>
+              <strong>Choose your game’s audio</strong>
+              {state.streams.map((stream) => (
+                <R.Fragment key={stream.key}>
+                  {button(stream.name, () =>
+                    s.update({ game: stream, streams: null, mixStatus: "" }),
+                  )}
+                </R.Fragment>
+              ))}
+              <Group flow-children="horizontal" style={pair}>
+                {button("Refresh audio", () => void s.mixer())}
+                {button("Cancel", () =>
+                  s.update({ streams: null, mixStatus: "" }),
+                )}
+              </Group>
+            </>
+          ) : state.game ? (
+            <>
+              <label>
+                Game volume · {state.game.level}%{" "}
+                {state.game.muted ? "(muted)" : ""}
+                <input
+                  aria-label="Game volume"
+                  style={{ width: "100%" }}
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={Math.min(100, state.game.level)}
+                  onChange={(e) => s.gameVolume(+e.target.value)}
+                />
+              </label>
+              <Group flow-children="horizontal" style={pair}>
+                {button("Game −", () => s.gameVolume(state.game!.level - 10))}
+                {button("Game +", () => s.gameVolume(state.game!.level + 10))}
+              </Group>
+              {button("Change game · " + state.game.name, () => void s.mixer())}
+              <small>
+                SteamOS may keep the game volume after the tab closes.
+              </small>
+            </>
+          ) : (
+            button("Choose game audio", () => void s.mixer())
+          )}
+          {state.mixStatus && <small role="status">{state.mixStatus}</small>}
           {state.hidden && (
             <small>
               Tab hidden. Show video to resume viewing without reloading.

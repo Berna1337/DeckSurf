@@ -2,7 +2,15 @@
 
 A single-tab picture-in-picture browser for Steam Deck Gaming Mode.
 
-## Alpha 10 · Stremio Web
+## Alpha 11 · Game and browser volume
+
+1. Start a game and play something in DeckSurf. Select **Choose game audio** and select the game by name. If it is missing, let the game play sound and choose **Refresh audio**.
+2. Use the independent sliders or the **Game − / +** and **Browser − / +** buttons for 10 percentage point steps. Try 40% game and 80% browser for dialogue. The controls work while video is hidden.
+3. **Change game** lets you select another stream. If a game restarts or changes its audio output, you may need to select it again.
+
+Game volume changes the selected SteamOS playback stream through pactl. It leaves master volume alone. The picker filters common Steam and chat streams, but check the displayed name before adjusting it. SteamOS may remember this level after closing the tab. Browser volume and mute still act on the web player. If the mixer is unavailable, the browser controls remain usable.
+
+## Stremio Web
 
 The Stremio shortcut opens Stremio Web with the standard browser controls. DeckSurf no longer launches a streaming server or changes transcoding settings.
 
