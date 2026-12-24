@@ -25,6 +25,8 @@ Hold **STEAM** and move your thumb across the **right trackpad** to point at lin
 | Navigate the DeckySurf panel | D-pad to move, A to select |
 | Zoom | Page → Zoom − or Zoom + |
 
+In **fullscreen**, the page shrinks to make room for the Steam keyboard, even with Quick Access closed. Dismiss the keyboard to restore the full height.
+
 In **PiP**, keep the DeckySurf panel open to interact with the page. Closing Quick Access sends input back to the game. In **fullscreen**, you can close Quick Access and keep browsing.
 
 ## Tabs and layout

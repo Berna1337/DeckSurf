@@ -49,7 +49,9 @@ type Browser = {
 };
 type KeyboardRef = { ShowVirtualKeyboard(): void };
 type KeyboardManager = {
+  KeyboardLocation?: string;
   IsShowingVirtualKeyboard?: {
+    Subscribe?(listener: (visible: boolean) => void): { Unsubscribe(): void };
     Value: boolean;
   };
 };
@@ -153,7 +155,11 @@ function address(raw: string) {
 
 // SetBounds uses the main Steam window's logical pixels. The loader's window
 // may be tiny and window.screen may describe a much larger desktop.
-function area(host: Host | undefined, panel: boolean) {
+function area(
+  host: Host | undefined,
+  panel: boolean,
+  keyboard?: KeyboardManager,
+) {
   const viewport = host?.BrowserWindow;
   const valid =
     viewport && viewport.innerWidth >= 480 && viewport.innerHeight >= 270;
@@ -166,6 +172,11 @@ function area(host: Host | undefined, panel: boolean) {
       : w === 1280 && rawHeight < 720
         ? 720
         : rawHeight;
+  // A mounted keyboard tree and a short viewport can both outlive dismissal.
+  // Reserve space only while Steam reports that the keyboard is showing.
+  const typing = keyboard?.IsShowingVirtualKeyboard?.Value === true;
+  let inset = typing ? Math.ceil(h / 2) : 0;
+  let above = typing && /top|upper/.test(keyboard?.KeyboardLocation ?? "");
   let left = 0,
     right = panel ? Math.min(360, Math.round(w * 0.42)) : 0;
   try {
@@ -185,12 +196,26 @@ function area(host: Host | undefined, panel: boolean) {
         win.innerWidth < w * 0.6
       )
         left = win.innerWidth;
-      // Keyboard navigation trees remain mounted even when the keyboard is hidden.
+      if (typing && tree.id === "virtual keyboard") {
+        const root = tree.m_Root?.m_element;
+        // The navigation root can cover the entire screen, including the backdrop.
+        const grid = root?.querySelector?.('[role="grid"]') ?? root;
+        const rect = grid?.getBoundingClientRect?.();
+        if (rect && rect.height >= h * 0.2 && rect.height <= h * 0.75) {
+          inset = Math.ceil(rect.height);
+          if (win.innerHeight === h && rect.top >= 0 && rect.bottom <= h) {
+            above = rect.top < h - rect.bottom;
+            inset = Math.ceil(above ? rect.bottom : h - rect.top);
+          }
+        } else if (win.innerHeight >= h * 0.25 && win.innerHeight <= h * 0.7) {
+          inset = Math.ceil(win.innerHeight);
+        }
+      }
     }
   } catch {
     /* Menu trees can disappear during a transition. */
   }
-  return { w, h, left, right };
+  return { w, h, left, right, inset, above };
 }
 function rectangle(
   state: State,
@@ -198,7 +223,8 @@ function rectangle(
 ): [number, number, number, number] {
   const { w, h, left, right } = space;
   const room = Math.max(24, w - left - right);
-  if (state.mode === "fullscreen") return [left, 0, room, h];
+  if (state.mode === "fullscreen")
+    return [left, space.above ? space.inset : 0, room, h - space.inset];
   const width = Math.max(
     1,
     Math.min(
@@ -264,7 +290,7 @@ class Session {
   private layer = notification;
   get zoom() {
     if (this.state.mode === "fullscreen") return this.state.fullZoom;
-    const width = rectangle(this.state, area(this.host, this.panelOpen))[2];
+    const width = this.bounds()[2];
     return (
       this.state.pipZoom ||
       Math.min(100, Math.max(25, Math.floor((width / 640) * 100)))
@@ -282,10 +308,7 @@ class Session {
   }
   private applyScale() {
     if (!this.current?.connected) return;
-    const [, , width, height] = rectangle(
-      this.state,
-      area(this.host, this.panelOpen),
-    );
+    const [, , width, height] = this.bounds();
     const percent = this.zoom;
     const key = [width, height, percent].join(":");
     if (this.scaleKey === key) return;
@@ -545,7 +568,7 @@ class Session {
     if (!this.view || this.state.hidden) return;
     try {
       const browser = this.view.GetBrowser();
-      const bounds = rectangle(this.state, area(this.host, this.panelOpen));
+      const bounds = this.bounds();
       browser.SetBounds(...bounds);
       browser.SetVisible(true);
       this.lastRect = bounds.join(",");
@@ -563,11 +586,27 @@ class Session {
         this.closeTab(this.current, "Steam could not position the browser.");
     }
   };
+  private get keyboard() {
+    return (
+      this.view?.m_VirtualKeyboardManager ?? this.host?.VirtualKeyboardManager
+    );
+  }
+  private bounds() {
+    return rectangle(
+      this.state,
+      area(
+        this.host,
+        this.panelOpen,
+        this.state.mode === "fullscreen" ? this.keyboard : undefined,
+      ),
+    );
+  }
+  private keyboardSubscription?: { Unsubscribe(): void };
   private monitor() {
     if (this.watch !== undefined) return;
     this.watch = window.setInterval(() => {
       if (!this.view || this.state.hidden) return;
-      const bounds = rectangle(this.state, area(this.host, this.panelOpen));
+      const bounds = this.bounds();
       if (this.lastRect !== bounds.join(",")) {
         this.refresh();
         this.update({});
@@ -575,6 +614,10 @@ class Session {
     }, 350);
   }
   private clearLayout() {
+    try {
+      this.keyboardSubscription?.Unsubscribe();
+    } catch {}
+    this.keyboardSubscription = undefined;
     window.clearTimeout(this.keyboardTimer);
     this.cancelRetries();
     this.sequence++;
@@ -585,6 +628,15 @@ class Session {
   private activate(tab: Tab, notice = "", hidden = false) {
     this.clearLayout();
     this.current = tab;
+    // Keep observing while the side panel is unmounted. The layout monitor
+    // also catches late measurements and clients without subscriptions.
+    try {
+      this.keyboardSubscription =
+        this.keyboard?.IsShowingVirtualKeyboard?.Subscribe?.(() => {
+          if (this.current === tab && this.state.mode === "fullscreen")
+            this.refresh();
+        });
+    } catch {}
     this.inputEnabled = undefined;
     if (!hidden) this.acquire();
     this.update({
@@ -1467,7 +1519,7 @@ function Panel({
         </>
       )}
       <small style={{ color: "#9eb5c4", fontSize: 11 }}>
-        {active ? s.diagnostic + " · " : ""}alpha 19
+        {active ? s.diagnostic + " · " : ""}alpha 20
       </small>
     </Group>
   );

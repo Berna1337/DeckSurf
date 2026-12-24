@@ -374,6 +374,84 @@ test("fullscreen and PiP retain independent scales on one live page", async () =
   await click("Close tab");
   assert.deepEqual(releases, requests);
 });
+test("fullscreen follows the live keyboard across sidebar dismissal and restores its height", async () => {
+  const host = store.GamepadUIMainWindowInstance;
+  let listener;
+  const visibility = {
+    Value: false,
+    Subscribe(fn) {
+      listener = fn;
+      return {
+        Unsubscribe() {
+          listener = undefined;
+        },
+      };
+    },
+  };
+  host.VirtualKeyboardManager = { IsShowingVirtualKeyboard: visibility };
+  const show = async (value) =>
+    act(async () => {
+      visibility.Value = value;
+      listener(value);
+    });
+  await click("Google");
+  await click("Fullscreen");
+  const tab = tabs.at(-1);
+  tab.keyboard = {
+    ShowVirtualKeyboard() {
+      visibility.Value = true;
+      listener(true);
+    },
+  };
+  await click("Show keyboard");
+  assert.deepEqual(tab.bounds, [0, 0, 920, 400]);
+  const count = focus.length;
+  let top = 420;
+  const root = {
+    ownerDocument: {
+      hidden: false,
+      defaultView: { innerHeight: 800, innerWidth: 1280 },
+    },
+    querySelector: (selector) =>
+      selector === '[role="grid"]'
+        ? {
+            getBoundingClientRect: () => ({
+              height: 380,
+              top,
+              bottom: top + 380,
+            }),
+          }
+        : null,
+  };
+  DFL.getGamepadNavigationTrees = () => [
+    { id: "virtual keyboard", m_Root: { m_element: root } },
+  ];
+  await render(false);
+  await settle();
+  assert.deepEqual(tab.bounds, [0, 0, 1280, 420]);
+  assert.deepEqual(scales.at(-1), [1280, 420, 100]);
+  viewport.innerHeight = 420;
+  await show(false);
+  assert.deepEqual(tab.bounds, [0, 0, 1280, 800]);
+  await show(true);
+  assert.deepEqual(tab.bounds, [0, 0, 1280, 420]);
+  viewport.innerHeight = 800;
+  top = 0;
+  await act(async () => window.dispatchEvent(new window.Event("resize")));
+  assert.deepEqual(tab.bounds, [0, 380, 1280, 420]);
+  await show(false);
+  assert.deepEqual(tab.bounds, [0, 0, 1280, 800]);
+  assert.equal(focus.length, count);
+  await render();
+  await click("Back to PiP");
+  const pip = tab.bounds;
+  await show(true);
+  assert.deepEqual(tab.bounds, pip);
+  await click("Close tab");
+  assert.equal(listener, undefined);
+  delete host.VirtualKeyboardManager;
+  delete DFL.getGamepadNavigationTrees;
+});
 test("stale keyboard tree never reserves a bottom strip", async () => {
   DFL.getGamepadNavigationTrees = () => [
     {
