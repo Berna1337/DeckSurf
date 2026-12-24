@@ -6,7 +6,7 @@ Browse a guide, watch a video or listen to a podcast while playing in Steam Deck
 
 1. Download the **DeckySurf ZIP** from [GitHub Releases](https://github.com/Berna1337/DeckySurf/releases) and install it through Decky’s Developer settings without unzipping it.
 2. Press **…** to open Quick Access, then select **Decky → DeckySurf**.
-3. Choose **Google**, **Stremio**, **YouTube** or **Twitch**, or enter an HTTPS address.
+3. Choose **Google**, **Stremio**, **YouTube** or **Twitch**, or select **Web address** with **A**, type a site such as `example.com` and choose **Open**. DeckySurf adds `https://` automatically.
 4. Choose **Fullscreen** to browse. When you’re ready to play, choose **Back to PiP**, then **Return to game**.
 
 **Return to game** only closes Quick Access. If you’re in fullscreen, the browser stays fullscreen.
@@ -21,13 +21,11 @@ Hold **STEAM** and move your thumb across the **right trackpad** to point at lin
 | Left-click | STEAM + R2 or press the right trackpad while holding STEAM |
 | Right-click | STEAM + L2 |
 | Scroll a page | Swipe up or down on the touchscreen |
-| Type | Select a text field, then press STEAM + X |
+| Type on a webpage | Select a text field, then choose Page → Show keyboard |
 | Navigate the DeckySurf panel | D-pad to move, A to select |
 | Zoom | Page → Zoom − or Zoom + |
 
 In **PiP**, keep the DeckySurf panel open to interact with the page. Closing Quick Access sends input back to the game. In **fullscreen**, you can close Quick Access and keep browsing.
-
-To resume typing after dismissing the keyboard, select the field and press **STEAM + X**. If it stays closed, open DeckySurf and choose **Page → Show keyboard**. This uses the active tab’s Steam keyboard when the client supports it.
 
 ## Tabs and layout
 

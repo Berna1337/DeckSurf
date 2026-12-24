@@ -10,6 +10,7 @@ const tabLimit = 4;
 const sections = ["Page", "Audio", "Layout"] as const;
 type State = Preferences & {
   section: (typeof sections)[number];
+  draft: string;
   launcher?: "new" | "replace";
   mode: Mode;
   pipZoom: number;
@@ -48,11 +49,8 @@ type Browser = {
 };
 type KeyboardRef = { ShowVirtualKeyboard(): void };
 type KeyboardManager = {
-  m_lastActiveVirtualKeyboardRef?: KeyboardRef;
-  m_currentVirtualKeyboardRef?: KeyboardRef | null;
   IsShowingVirtualKeyboard?: {
     Value: boolean;
-    Subscribe?(listener: (visible: boolean) => void): { Unsubscribe(): void };
   };
 };
 type View = {
@@ -115,6 +113,9 @@ declare const DFL: {
   Focusable?: React.ComponentType<
     React.HTMLAttributes<HTMLDivElement> & { "flow-children"?: string }
   >;
+  TextField?: React.ComponentType<
+    React.InputHTMLAttributes<HTMLInputElement> & { label: string }
+  >;
   DialogButton?: React.ComponentType<{
     onClick: () => void;
     children: React.ReactNode;
@@ -123,13 +124,6 @@ declare const DFL: {
 };
 declare global {
   interface Window {
-    SteamClient?: {
-      Input?: {
-        RegisterForUserKeyboardMessages?(
-          listener: (message: { bChordInvoked?: boolean }) => void,
-        ): { unregister(): void };
-      };
-    };
     __DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit: {
       connect(v: number, name: string): Api;
     };
@@ -225,6 +219,7 @@ function rectangle(
 class Session {
   state: State = {
     mode: "closed",
+    draft: "",
     section: "Page",
     pipZoom: 0,
     fullZoom: 100,
@@ -366,7 +361,6 @@ class Session {
     this.setInput(browser, false);
     if (tab === this.current) this.inputEnabled = undefined;
   }
-  private stopKeyboard?: () => void;
   private keyboardTimer?: number;
   private canType(tab: Tab) {
     return (
@@ -410,48 +404,6 @@ class Session {
       }, 180);
     } catch {
       this.update({ notice: "Steam could not open the browser keyboard." });
-    }
-  }
-  private watchKeyboard(tab: Tab) {
-    const manager =
-      tab.view.m_VirtualKeyboardManager ?? this.host?.VirtualKeyboardManager;
-    const visible = manager?.IsShowingVirtualKeyboard;
-    const ref = tab.view.m_refKeyboard;
-    const input = window.SteamClient?.Input;
-    if (
-      !manager ||
-      !visible?.Subscribe ||
-      !ref ||
-      !input?.RegisterForUserKeyboardMessages
-    )
-      return;
-    // Steam also uses the chord to dismiss. Either listener may run first.
-    let dismissed = -Infinity;
-    try {
-      const changes = visible.Subscribe((open) => {
-        if (!open) dismissed = Date.now();
-      });
-      this.stopKeyboard = () => changes.Unsubscribe();
-      const chord = input.RegisterForUserKeyboardMessages((message) => {
-        const eligible = () =>
-          this.canType(tab) &&
-          visible.Value === false &&
-          !manager.m_currentVirtualKeyboardRef &&
-          manager.m_lastActiveVirtualKeyboardRef === ref &&
-          Date.now() - dismissed > 250;
-        if (!message.bChordInvoked || !eligible()) return;
-        // Let Steam handle the shortcut first. Only retry for our own field.
-        window.clearTimeout(this.keyboardTimer);
-        this.keyboardTimer = window.setTimeout(() => {
-          if (eligible()) this.showKeyboard();
-        }, 140);
-      });
-      this.stopKeyboard = () => {
-        changes.Unsubscribe();
-        chord.unregister();
-      };
-    } catch {
-      /* The Page button works without shortcut notifications. */
     }
   }
   toggleHidden() {
@@ -624,10 +576,6 @@ class Session {
   }
   private clearLayout() {
     window.clearTimeout(this.keyboardTimer);
-    try {
-      this.stopKeyboard?.();
-    } catch {}
-    this.stopKeyboard = undefined;
     this.cancelRetries();
     this.sequence++;
     window.clearTimeout(this.sizeTimer);
@@ -637,7 +585,6 @@ class Session {
   private activate(tab: Tab, notice = "", hidden = false) {
     this.clearLayout();
     this.current = tab;
-    this.watchKeyboard(tab);
     this.inputEnabled = undefined;
     if (!hidden) this.acquire();
     this.update({
@@ -645,6 +592,7 @@ class Session {
       address: tab.address,
       hidden,
       launcher: undefined,
+      draft: "",
       notice,
       pipZoom: tab.pipZoom,
       fullZoom: tab.fullZoom,
@@ -700,6 +648,7 @@ class Session {
         this.update({
           address: url,
           launcher: undefined,
+          draft: "",
           hidden: false,
           notice: "",
         });
@@ -953,6 +902,7 @@ class Session {
       mode: "closed",
       section: "Page",
       launcher: undefined,
+      draft: "",
       hidden: false,
       muted: false,
       volume: 100,
@@ -1016,7 +966,8 @@ function Panel({
     s.panel(true);
     return () => s.panel(false);
   }, [s]);
-  const [draft, setDraft] = R.useState("");
+  const { draft } = state;
+  const TextField = native && DFL.TextField;
   const Group = (native && DFL.Focusable) || "div";
   const active = state.mode !== "closed";
   const pages = s.pages;
@@ -1087,6 +1038,26 @@ function Panel({
     gridTemplateColumns: "repeat(2,minmax(0,1fr))",
     gap: 6,
   };
+  // Keep the draft across Quick Access remounts, out of saved preferences.
+  const addressProps: React.InputHTMLAttributes<HTMLInputElement> = {
+    "aria-label": "Web address",
+    placeholder: "example.com",
+    value: draft,
+    onChange: (e) => s.update({ draft: e.target.value, notice: "" }),
+    onKeyDown: (e) => {
+      const field = e.target as HTMLInputElement;
+      if (
+        field.tagName !== "INPUT" ||
+        e.key !== "Enter" ||
+        e.nativeEvent.isComposing ||
+        e.repeat ||
+        !field.value.trim()
+      )
+        return;
+      e.preventDefault();
+      s.open(field.value);
+    },
+  };
   function bookmark() {
     try {
       const url = address(
@@ -1103,8 +1074,7 @@ function Panel({
     }
   }
   function launch(mode: "new" | "replace") {
-    setDraft("");
-    s.update({ launcher: mode, notice: "" });
+    s.update({ draft: "", launcher: mode, notice: "" });
   }
   const header =
     state.launcher === "new"
@@ -1184,8 +1154,7 @@ function Panel({
           {active && (
             <>
               {button("Cancel", () => {
-                setDraft("");
-                s.update({ launcher: undefined, notice: "" });
+                s.update({ launcher: undefined, draft: "", notice: "" });
               })}
               <small>
                 {state.launcher === "new"
@@ -1204,17 +1173,22 @@ function Panel({
               ))}
             </Group>
           ))}
-          <input
-            aria-label="Web address"
-            style={{ padding: 10, borderRadius: 6, minWidth: 0 }}
-            placeholder="example.com"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") s.open(draft);
-            }}
-          />
-          <small>Steam + X opens the keyboard.</small>
+          <div style={{ minWidth: 0 }}>
+            {TextField ? (
+              <TextField label="Web address" {...addressProps} />
+            ) : (
+              <input
+                {...addressProps}
+                style={{
+                  padding: 10,
+                  borderRadius: 6,
+                  width: "100%",
+                  boxSizing: "border-box",
+                }}
+              />
+            )}
+          </div>
+          <small>Select the address, type a website, then choose Open.</small>
           <Group flow-children="horizontal" style={pair}>
             {button("Open", () => s.open(draft))}
             {button("Bookmark", bookmark)}
@@ -1236,10 +1210,7 @@ function Panel({
       ) : (
         <>
           <Group flow-children="horizontal" style={pair}>
-            {button("Close tab", () => {
-              setDraft("");
-              s.close();
-            })}
+            {button("Close tab", () => s.close())}
             {button(state.hidden ? "Show video" : "Hide video", () =>
               s.toggleHidden(),
             )}
@@ -1496,7 +1467,7 @@ function Panel({
         </>
       )}
       <small style={{ color: "#9eb5c4", fontSize: 11 }}>
-        {active ? s.diagnostic + " · " : ""}alpha 18
+        {active ? s.diagnostic + " · " : ""}alpha 19
       </small>
     </Group>
   );
