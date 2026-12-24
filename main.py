@@ -108,23 +108,30 @@ class Plugin:
                 if await service_ready():
                     return "online"
                 if os.geteuid() == 0:
-                    return "manual"
+                    return "root"
                 if self.service_process is None or self.service_process.returncode is not None:
-                    env = os.environ.copy()
-                    runtime = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.geteuid()}")
-                    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
+                    env = flatpak_env()
                     try:
+                        command = await server_command(env)
+                        if not command:
+                            return "missing"
+                        if self.token != token:
+                            return "unavailable"
                         self.service_process = await asyncio.create_subprocess_exec(
-                            "/usr/bin/flatpak", "run", "com.stremio.Service",
-                            env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
-                            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                    except OSError:
-                        return "manual"
-                for _ in range(16):
+                            *command, env=env, cwd="/", start_new_session=True,
+                            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                            stderr=asyncio.subprocess.DEVNULL)
+                    except (OSError, asyncio.TimeoutError):
+                        return "flatpak"
+                deadline = asyncio.get_running_loop().time() + 10
+                while asyncio.get_running_loop().time() < deadline:
                     await asyncio.sleep(.35)
                     if await service_ready():
                         return "started"
-                return "manual"
+                    code = self.service_process.returncode
+                    if code is not None:
+                        return f"exit:{code}"
+                return "waiting"
         if action not in ("force", "auto"):
             return "unavailable"
         if action == "force" and not await service_ready():
@@ -215,6 +222,50 @@ _PLAYER = r"""
 })()
 """
 
+
+def flatpak_env():
+    # Decky may inherit the system service's runtime directory and bundled libraries.
+    runtime = f"/run/user/{os.geteuid()}"
+    return {
+        "HOME": os.environ.get("DECKY_USER_HOME") or os.path.expanduser("~"),
+        "USER": os.environ.get("DECKY_USER") or os.environ.get("USER", "deck"),
+        "PATH": "/usr/bin:/bin",
+        "XDG_RUNTIME_DIR": runtime,
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
+        "LANG": "C.UTF-8",
+    }
+
+
+# Discover installs can be per-user or system-wide. Let Flatpak resolve both.
+# Run only the packaged server, avoiding desktop display and tray dependencies.
+_SERVERS = (
+    ("com.stremio.Service", "/app/share/stremio-service/stremio-runtime",
+     "/app/share/stremio-service/server.js"),
+    ("com.stremio.Stremio", "/app/bin/node", "/app/libexec/stremio/server.js"),
+)
+
+
+async def server_command(env):
+    for app, runtime, script in _SERVERS:
+        info = await asyncio.create_subprocess_exec(
+            "/usr/bin/flatpak", "info", "--show-location", app,
+            cwd="/", env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        try:
+            _, error = await asyncio.wait_for(info.communicate(), 2)
+        except asyncio.TimeoutError:
+            if info.returncode is None:
+                info.kill()
+            await info.wait()
+            raise
+        if info.returncode == 0:
+            return ("/usr/bin/flatpak", "run", "--command=" + runtime,
+                    "--env=FFMPEG_BIN=/usr/bin/ffmpeg", "--env=FFPROBE_BIN=/usr/bin/ffprobe",
+                    app, script)
+        if b"not installed" not in error:
+            raise OSError("Flatpak lookup failed")
+    return None
+
+
 async def service_ready():
     try:
         import aiohttp
@@ -223,7 +274,7 @@ async def service_ready():
                 if response.status != 200:
                     return False
                 data = await response.json(content_type=None)
-                return isinstance(data, dict) and isinstance(data.get("values"), dict) and "baseUrl" in data
+                return isinstance(data, dict) and isinstance(data.get("values"), dict) and ("baseUrl" in data or isinstance(data.get("options"), list))
     except Exception:
         return False
 

@@ -299,8 +299,12 @@ class Session {
     const messages: Record<string, string> = {
       online: "Local service online. Confirm Stremio Settings shows Connected.",
       started: "Service started. Reload Stremio once, then open the video.",
-      manual:
-        "Install Stremio Service in Discover or start it manually, then try again.",
+      missing:
+        "Flatpak cannot find com.stremio.Service or com.stremio.Stremio for this Steam user.",
+      root: "Decky is running this plugin as root. Server launch blocked.",
+      flatpak: "DeckSurf could not run Flatpak or read the installed apps.",
+      waiting:
+        "Server is running but port 11470 has not responded. Press Start again to recheck.",
       offline: "Start Stremio Service first.",
       player: "Open a video in Stremio Web first.",
       unchanged: "That playback mode is already selected.",
@@ -312,7 +316,9 @@ class Session {
       const status = await this.api.call("stremio", token, action);
       if (token === this.token)
         this.update({
-          notice: messages[status] || "Stremio controls unavailable.",
+          notice: /^exit:-?\d{1,3}$/.test(status)
+            ? `Stremio server exited (code ${status.slice(5)}) before port 11470 was ready.`
+            : messages[status] || "Stremio controls unavailable.",
         });
     } catch {
       if (token === this.token)
@@ -794,7 +800,7 @@ function Panel({
         </small>
         {active && (
           <div>
-            <small>{s.diagnostic} · alpha 8</small>
+            <small>{s.diagnostic} · alpha 9</small>
           </div>
         )}
       </div>

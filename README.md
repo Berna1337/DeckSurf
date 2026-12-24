@@ -2,14 +2,15 @@
 
 A single-tab picture-in-picture browser for Steam Deck Gaming Mode.
 
-## Alpha 8 · Stremio audio fallback (experimental)
+## Alpha 9 · Stremio audio fallback (experimental)
 
 If one Real-Debrid source plays silently, try a stereo AAC track first. To try server conversion for the same source, follow these steps.
 
 1. In Desktop Mode install [Stremio Service](https://flathub.org/en/apps/com.stremio.Service) from Discover. DeckSurf never installs it automatically.
-2. In Gaming Mode open Stremio in DeckSurf and select **Start Stremio Service**. This checks the local service and launches the official Flatpak if needed. The service runs independently and may stay running after closing the tab.
+2. In Gaming Mode open Stremio in DeckSurf and select **Start Stremio Service**. This checks port 11470, then starts the server inside the Stremio Service Flatpak without launching the desktop tray. If only the Stremio desktop Flatpak is installed, DeckSurf tries its bundled server instead. The paths inside those packages may change with updates. The service runs independently and may stay running after closing the tab.
 3. Reload Stremio Web after starting the service. In Stremio Settings verify the streaming server is connected to `http://127.0.0.1:11470`. DeckSurf checks that endpoint but cannot tell which server Stremio has selected. Only use a server you trust because Stremio passes it the stream URL.
-4. Open the video, then select **Retry with transcoding**. This sets [Stremio Web's player option](https://github.com/Stremio/stremio-web/blob/master/src/routes/Player/Player.js) for the current video. **Restore automatic playback** removes it. Playback may restart. Conversion can increase battery use and depends on the server, source and browser codecs.
+4. If the panel reports the server is still starting, press Start again to recheck. An exit code means the server process stopped. Report that code and the version shown in the panel.
+5. Open the video, then select **Retry with transcoding**. This sets [Stremio Web's player option](https://github.com/Stremio/stremio-web/blob/master/src/routes/Player/Player.js) for the current video. **Restore automatic playback** removes it. Playback may restart. Conversion can increase battery use and depends on the server, source and browser codecs.
 
 DeckSurf does not request Real-Debrid credentials or extract stream links. A successful request does not verify audible playback.
 

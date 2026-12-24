@@ -24,6 +24,7 @@ Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
 const { createRoot } = await import("react-dom/client");
 const { default: plugin } = await import("../dist/index.js");
 const stremioCalls = [];
+let startResult = "online";
 let canZoom = true;
 const scales = [];
 let loads = [],
@@ -107,7 +108,7 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
         async call(method, prefs, ...args) {
           if (method === "stremio") {
             stremioCalls.push(args[0]);
-            return { start: "online", force: "requested", auto: "restored" }[
+            return { start: startResult, force: "requested", auto: "restored" }[
               args[0]
             ];
           }
@@ -464,6 +465,17 @@ test("player flag stays on Stremio and preserves encoded routes", () => {
     assert.equal(run(false), "restored");
     assert.equal(location.hash, hash);
   }
+});
+test("server startup failures are distinct from a missing package", async () => {
+  await click("Stremio");
+  startResult = "exit:1";
+  await click("Start Stremio Service");
+  assert.match(document.body.textContent, /server exited \(code 1\)/);
+  startResult = "missing";
+  await click("Start Stremio Service");
+  assert.match(document.body.textContent, /cannot find com.stremio.Service/);
+  startResult = "online";
+  await click("Close tab");
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = {};
