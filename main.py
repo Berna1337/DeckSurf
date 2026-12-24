@@ -1,5 +1,6 @@
 """DeckSurf only persists explicitly bookmarked pages and layout preferences."""
 import asyncio
+import os
 import re
 import json
 from pathlib import Path
@@ -35,6 +36,8 @@ class Plugin:
         folder.mkdir(parents=True, exist_ok=True)
         self.lock = asyncio.Lock()
         self.http = self.ws = self.token = None
+        self.service_lock = asyncio.Lock()
+        self.service_process = None
         self.serial = 0
         self.path = folder / "preferences.json"
 
@@ -96,6 +99,44 @@ class Plugin:
         if type(data.get("level")) is not int or not 0 <= data["level"] <= 100:
             return None
         return {"found": True, "level": data["level"], "muted": data.get("muted") is True}
+
+    async def stremio(self, token, action):
+        if not self.ws or token != self.token:
+            return "unavailable"
+        if action == "start":
+            async with self.service_lock:
+                if await service_ready():
+                    return "online"
+                if os.geteuid() == 0:
+                    return "manual"
+                if self.service_process is None or self.service_process.returncode is not None:
+                    env = os.environ.copy()
+                    runtime = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.geteuid()}")
+                    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
+                    try:
+                        self.service_process = await asyncio.create_subprocess_exec(
+                            "/usr/bin/flatpak", "run", "com.stremio.Service",
+                            env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
+                            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                    except OSError:
+                        return "manual"
+                for _ in range(16):
+                    await asyncio.sleep(.35)
+                    if await service_ready():
+                        return "started"
+                return "manual"
+        if action not in ("force", "auto"):
+            return "unavailable"
+        if action == "force" and not await service_ready():
+            return "offline"
+        result = await self._request(token, "Runtime.evaluate", {
+            "expression": _STREMIO.replace("FORCE_FLAG", json.dumps(action == "force")),
+            "returnByValue": True,
+        })
+        status = (result or {}).get("result", {}).get("value")
+        if status in ("player", "unchanged", "requested", "restored"):
+            return status
+        return "unavailable"
 
     async def _request(self, token, method, params):
         async with self.lock:
@@ -171,5 +212,36 @@ _PLAYER = r"""
   if (level !== null) media.volume = level / 100;
   if (mute !== null) media.muted = mute;
   return {found:true, muted:media.muted, level:Math.round(media.volume*100)};
+})()
+"""
+
+async def service_ready():
+    try:
+        import aiohttp
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.8)) as client:
+            async with client.get("http://127.0.0.1:11470/settings", allow_redirects=False) as response:
+                if response.status != 200:
+                    return False
+                data = await response.json(content_type=None)
+                return isinstance(data, dict) and isinstance(data.get("values"), dict) and "baseUrl" in data
+    except Exception:
+        return False
+
+
+# Keep the potentially sensitive player path entirely inside the page.
+_STREMIO = r"""
+(() => {
+  if (location.origin !== "https://web.stremio.com" || !location.hash.startsWith("#/player/"))
+    return "player";
+  const force = FORCE_FLAG;
+  const hash = location.hash;
+  const index = hash.indexOf("?");
+  const path = index < 0 ? hash : hash.slice(0, index);
+  const fields = index < 0 ? [] : hash.slice(index + 1).split("&");
+  const kept = fields.filter(f => !new URLSearchParams(f).has("forceTranscoding"));
+  if ((kept.length !== fields.length) === force) return "unchanged";
+  if (force) kept.push("forceTranscoding=1");
+  location.replace(path + (kept.length ? "?" + kept.join("&") : ""));
+  return force ? "requested" : "restored";
 })()
 """

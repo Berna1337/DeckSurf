@@ -42,3 +42,29 @@ class Preferences(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(main.owned_target([view,view],token))
         self.assertIsNone(main.owned_target([dict(view,url="https://example.org")],token))
         self.assertIsNone(main.owned_target([dict(view,id="../other")],token))
+
+class Stremio(unittest.IsolatedAsyncioTestCase):
+    async def test_service_and_retry(self):
+        from unittest.mock import AsyncMock, patch
+        plugin = main.Plugin()
+        with tempfile.TemporaryDirectory() as folder:
+            main.decky.DECKY_PLUGIN_SETTINGS_DIR = folder
+            await plugin._main()
+            plugin.ws = True
+            plugin.token = "tab"
+            plugin._request = AsyncMock(return_value={"result": {"value": "restored"}})
+            with patch("main.service_ready", return_value=False) as ready, \
+                    patch("main.asyncio.create_subprocess_exec") as launch, \
+                    patch("main.os.geteuid", return_value=1000):
+                self.assertEqual(await plugin.stremio("other", "start"), "unavailable")
+                self.assertEqual(await plugin.stremio("tab", "force"), "offline")
+                plugin._request.assert_not_called()
+                self.assertEqual(await plugin.stremio("tab", "auto"), "restored")
+                launch.assert_not_called()
+                ready.side_effect = [False, True, True, True]
+                self.assertEqual(await plugin.stremio("tab", "start"), "started")
+                self.assertEqual(await plugin.stremio("tab", "start"), "online")
+                launch.assert_awaited_once()
+                self.assertEqual(launch.await_args.args, ("/usr/bin/flatpak", "run", "com.stremio.Service"))
+                plugin._request.return_value = {"result": {"value": "private page data"}}
+                self.assertEqual(await plugin.stremio("tab", "force"), "unavailable")

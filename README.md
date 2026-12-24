@@ -2,7 +2,18 @@
 
 A single-tab picture-in-picture browser for Steam Deck Gaming Mode.
 
-## Alpha 7 · listening with the video hidden
+## Alpha 8 · Stremio audio fallback (experimental)
+
+If one Real-Debrid source plays silently, try a stereo AAC track first. To try server conversion for the same source, follow these steps.
+
+1. In Desktop Mode install [Stremio Service](https://flathub.org/en/apps/com.stremio.Service) from Discover. DeckSurf never installs it automatically.
+2. In Gaming Mode open Stremio in DeckSurf and select **Start Stremio Service**. This checks the local service and launches the official Flatpak if needed. The service runs independently and may stay running after closing the tab.
+3. Reload Stremio Web after starting the service. In Stremio Settings verify the streaming server is connected to `http://127.0.0.1:11470`. DeckSurf checks that endpoint but cannot tell which server Stremio has selected. Only use a server you trust because Stremio passes it the stream URL.
+4. Open the video, then select **Retry with transcoding**. This sets [Stremio Web's player option](https://github.com/Stremio/stremio-web/blob/master/src/routes/Player/Player.js) for the current video. **Restore automatic playback** removes it. Playback may restart. Conversion can increase battery use and depends on the server, source and browser codecs.
+
+DeckSurf does not request Real-Debrid credentials or extract stream links. A successful request does not verify audible playback.
+
+## Listening with the video hidden
 
 The first controls are **Close tab**, **Hide video**, **Mute** and **Return to game**.
 
@@ -25,7 +36,7 @@ To roll back, close the tab and uninstall DeckSurf in Decky. If Steam shows a re
 
 ## Privacy and limitations
 
-Zoom uses the existing local Chromium debugging interface that Decky uses. The backend matches a unique blank page created for this view before it loads your site. It supports viewport scaling and fixed player volume and audio checks on that session only. It drops the connection on close. The panel reads only player availability, volume and mute state from the active page. It does not enable remote debugging or open a network listener. The feature requires aiohttp in the Decky runtime and a compatible Steam browser. The scale label reflects Chromium accepting the request, not verification of the page layout.
+Zoom uses the existing local Chromium debugging interface that Decky uses. The backend matches a unique blank page created for this view before it loads your site. It supports viewport scaling and player volume, mute and the Stremio playback option on that session only. It drops the connection on close. The panel reads only player availability, volume, mute state and action status from the active page. It does not enable remote debugging or open a network listener. The feature requires aiohttp in the Decky runtime and a compatible Steam browser. The scale label reflects Chromium accepting the request, not verification of the page layout.
 
 Only open trusted pages. The panel accepts HTTPS launch addresses. Steam handles page redirects, browser storage, cookies, media capabilities and sign-in. There is no separate private profile or guaranteed session restoration. Avoid sensitive logins until the browser integration is verified. Bookmarks save the typed address or original launch address including any query string. Do not bookmark links containing access tokens. The Python service stores explicit bookmarks and layout in preferences.json. It does not record browsing history.
 
