@@ -21,7 +21,28 @@ let loads = [],
   overlay,
   writes = [],
   scripts = [];
+let callback;
+const keys = [],
+  focus = [];
+window.SteamClient = {
+  Input: {
+    RegisterForControllerStateChanges(fn) {
+      callback = fn;
+      return {
+        unregister() {
+          callback = undefined;
+        },
+      };
+    },
+    ControllerKeyboardSetKeyState(key, down) {
+      keys.push([key, down]);
+    },
+  },
+};
 const browser = {
+  SetFocus(value) {
+    focus.push(value);
+  },
   SetAcceptsInput(v) {
     assert.equal(this, browser);
     inputs.push(v);
@@ -190,6 +211,82 @@ test("rejects invalid URLs and stores only deliberate bookmarks", async () => {
   assert.deepEqual(writes.at(-1).bookmarks, ["https://example.org/"]);
   await click("Remove");
   assert.deepEqual(writes.at(-1).bookmarks, []);
+  await click("Close tab");
+});
+test("controller shortcuts are scoped to fullscreen and release modifiers", async () => {
+  await click("YouTube");
+  await render(false);
+  const old = callback;
+  const pad = (ulButtons, sRightStickY = 0) =>
+    old([{ ulButtons, sRightStickY }]);
+  pad(128);
+  assert.deepEqual(keys, []);
+  pad(0);
+  pad(8);
+  pad(8);
+  pad(0);
+  assert.deepEqual(keys, [
+    [103, true],
+    [45, true],
+    [45, false],
+    [103, false],
+  ]);
+  pad(4);
+  pad(0);
+  pad(64);
+  pad(0);
+  pad(512);
+  pad(0);
+  pad(1024);
+  pad(0);
+  pad(128);
+  pad(0);
+  pad(0, -20000);
+  pad(0);
+  pad(0, 20000);
+  pad(0);
+  pad(1);
+  pad(0);
+  pad(2);
+  pad(0);
+  assert.deepEqual(
+    keys.filter((k) => k[1]).map((k) => k[0]),
+    [103, 45, 103, 46, 103, 39, 43, 101, 43, 40, 81, 82, 78, 75],
+  );
+  const count = keys.length;
+  DFL.getGamepadNavigationTrees = () => [
+    {
+      id: "virtual keyboard",
+      m_Root: { m_element: { ownerDocument: { hidden: false } } },
+    },
+  ];
+  pad(128);
+  assert.equal(keys.length, count);
+  delete DFL.getGamepadNavigationTrees;
+  pad(0);
+  const before = loads.length;
+  await act(async () => pad(16));
+  assert.equal(callback, undefined);
+  assert.equal(focus.at(-1), false);
+  assert.equal(inputs.at(-1), false);
+  assert.equal(loads.length, before);
+  pad(0);
+  pad(128);
+  assert.equal(keys.length, count);
+  await render();
+  await click("Expand");
+  await render(false);
+  assert.equal(focus.at(-1), true);
+  await render();
+  assert.equal(callback, undefined);
+  await click("Page down");
+  await render(false);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(keys.slice(-2), [
+    [78, true],
+    [78, false],
+  ]);
+  await render();
   await click("Close tab");
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {

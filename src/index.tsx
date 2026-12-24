@@ -11,6 +11,8 @@ type State = Preferences & {
   notice: string;
 };
 type Browser = {
+  SetFocus?(focused: boolean): void;
+
   SetVisible(v: boolean): void;
   SetBounds(x: number, y: number, w: number, h: number): void;
   SetIgnoreInputEvents?(ignore: boolean): void;
@@ -36,6 +38,10 @@ type Api = {
   call(method: string, ...args: unknown[]): Promise<Preferences>;
 };
 declare const DFL: {
+  getGamepadNavigationTrees?(): Array<{
+    id: string;
+    m_Root?: { m_element?: HTMLElement };
+  }>;
   Router?: { WindowStore?: { GamepadUIMainWindowInstance?: Host } };
   findModuleChild?(fn: (m: unknown) => unknown): unknown;
   Navigation?: { CloseSideMenus?(): void };
@@ -50,6 +56,7 @@ declare const DFL: {
 };
 declare global {
   interface Window {
+    SteamClient?: { Input?: SteamInput };
     __DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit: {
       connect(v: number, name: string): Api;
     };
@@ -104,6 +111,181 @@ function rectangle(state: State): [number, number, number, number] {
 }
 
 // This is the only owner of the view. Panel unmounts must never tear down playback.
+type Pad = {
+  ulButtons: number;
+  ulUpperButtons?: number;
+  sRightStickY?: number;
+  unControllerIndex?: number;
+};
+type SteamInput = {
+  RegisterForControllerStateChanges?(fn: (changes: Pad[]) => void): {
+    unregister: () => void;
+  };
+  ControllerKeyboardSetKeyState?(key: number, down: boolean): void;
+};
+type Command =
+  | "next"
+  | "previous"
+  | "enter"
+  | "up"
+  | "down"
+  | "pageUp"
+  | "pageDown"
+  | "smaller"
+  | "larger"
+  | "reset"
+  | "back"
+  | "pip";
+// Steam's EHIDKeyboardKey numbering differs from USB HID for modifier keys.
+const strokes: Record<Exclude<Command, "back" | "pip">, number[]> = {
+  next: [43],
+  previous: [101, 43],
+  enter: [40],
+  up: [82],
+  down: [81],
+  pageUp: [75],
+  pageDown: [78],
+  smaller: [103, 45],
+  larger: [103, 46],
+  reset: [103, 39],
+};
+const bindings: [number, Command][] = [
+  [4, "pip"],
+  [5, "back"],
+  [3, "smaller"],
+  [2, "larger"],
+  [6, "reset"],
+  [7, "enter"],
+  [9, "next"],
+  [10, "previous"],
+  [8, "up"],
+  [11, "down"],
+  [1, "pageUp"],
+  [0, "pageDown"],
+];
+function steamMenu() {
+  try {
+    return (
+      DFL.getGamepadNavigationTrees?.().some((tree) => {
+        if (
+          ![
+            "QuickAccess-NA",
+            "MainNavMenuContainer",
+            "virtual keyboard",
+          ].includes(tree.id)
+        )
+          return false;
+        const doc = tree.m_Root?.m_element?.ownerDocument;
+        return doc && !doc.hidden;
+      }) ?? false
+    );
+  } catch {
+    return true;
+  }
+}
+class Controls {
+  private subscription?: { unregister: () => void };
+
+  private held = 0;
+  private armed = false;
+  private repeating?: Command;
+  private last = 0;
+  private quietUntil = 0;
+  private generation = 0;
+  private get input() {
+    return window.SteamClient?.Input;
+  }
+  get available() {
+    return (
+      !!this.input?.RegisterForControllerStateChanges &&
+      !!this.input.ControllerKeyboardSetKeyState
+    );
+  }
+  constructor(private action: (command: Command) => void) {}
+  stop() {
+    this.generation++;
+
+    this.repeating = undefined;
+    this.armed = false;
+    this.held = 0;
+    try {
+      this.subscription?.unregister();
+    } catch {
+      /* ignore stale client handles */
+    }
+    this.subscription = undefined;
+  }
+  start() {
+    this.stop();
+    const generation = this.generation;
+    try {
+      this.subscription = this.input?.RegisterForControllerStateChanges?.(
+        (changes) => {
+          if (generation !== this.generation) return;
+          const sample = changes.find((p) => (p.unControllerIndex ?? 0) === 0);
+          if (!sample) return;
+          const now = Date.now();
+          const bits = sample.ulButtons;
+          if (bits & (1 << 13) || (sample.ulUpperButtons ?? 0) & (1 << 18))
+            this.quietUntil = now + 500;
+          if (now < this.quietUntil || steamMenu()) {
+            this.armed = false;
+            this.repeating = undefined;
+            this.held = 0;
+            return;
+          }
+          const stick = sample.sRightStickY ?? 0;
+          const direction =
+            stick > 11000 ? "up" : stick < -11000 ? "down" : undefined;
+          // Require a neutral frame so the launch button cannot activate a link.
+          if (!this.armed) {
+            this.armed = !(bits & 0xfff) && !direction;
+            return;
+          }
+          const pressed = bits & ~this.held;
+          this.held = bits;
+          const key = bindings.find(([bit]) => pressed & (1 << bit))?.[1];
+          const scroll =
+            direction ?? (bits & 256 ? "up" : bits & 2048 ? "down" : undefined);
+          if (key) {
+            this.repeating = scroll;
+            this.last = now + 230;
+            this.action(key);
+          } else if (
+            scroll &&
+            (this.repeating !== scroll || now - this.last >= 85)
+          ) {
+            this.repeating = scroll;
+            this.last = now;
+            this.action(scroll);
+          } else if (!scroll) this.repeating = undefined;
+        },
+      );
+    } catch {
+      /* The panel also provides direct actions. */
+    }
+  }
+  send(keys: number[]) {
+    const input = this.input;
+    if (!input?.ControllerKeyboardSetKeyState) throw Error();
+    const held: number[] = [];
+    try {
+      for (const key of keys) {
+        held.push(key);
+        input.ControllerKeyboardSetKeyState(key, true);
+      }
+    } finally {
+      for (const key of held.reverse()) {
+        try {
+          input.ControllerKeyboardSetKeyState(key, false);
+        } catch {
+          /* release remaining modifiers */
+        }
+      }
+    }
+  }
+}
+
 class Session {
   state: State = {
     mode: "closed",
@@ -115,6 +297,89 @@ class Session {
     size: 32,
   };
   private view?: View;
+  private controls = new Controls((command) => this.command(command));
+  private pending?: number;
+  private panelOpen = false;
+  get controllerStatus() {
+    try {
+      if (this.controls.available && this.view?.GetBrowser().SetFocus)
+        return "Steam input detected";
+    } catch {}
+    return "Limited Steam input";
+  }
+  panel(value: boolean) {
+    this.panelOpen = value;
+    this.controls.stop();
+    if (value) {
+      window.clearTimeout(this.pending);
+      this.cancelRetries();
+      try {
+        this.view?.GetBrowser().SetFocus?.(false);
+      } catch {}
+    } else if (this.state.mode === "browse") this.activate();
+  }
+  private activate() {
+    if (!this.view || this.state.mode !== "browse" || this.panelOpen) return;
+    if (!steamMenu())
+      try {
+        this.view.GetBrowser().SetFocus?.(true);
+      } catch {}
+    this.controls.start();
+  }
+  fromMenu(command: Command) {
+    this.present();
+    const attempt = (remaining: number) => {
+      if ((this.panelOpen || steamMenu()) && remaining > 0) {
+        this.pending = window.setTimeout(() => attempt(remaining - 1), 100);
+        return;
+      }
+      this.command(command);
+    };
+    this.pending = window.setTimeout(() => attempt(8), 250);
+  }
+  private command(command: Command) {
+    if (
+      !this.view ||
+      this.state.mode !== "browse" ||
+      this.panelOpen ||
+      steamMenu()
+    )
+      return;
+    if (command === "pip") return this.toggle();
+    if (command === "back") return this.navigate("GoBack");
+    const browser = this.view.GetBrowser();
+    try {
+      if (!browser.SetFocus) throw Error();
+      browser.SetFocus(true);
+      this.controls.send(strokes[command]);
+    } catch {
+      const run = browser.ExecuteJavascript ?? browser.RunJavascript;
+      if (run) {
+        const code: Record<string, string> = {
+          smaller:
+            "document.documentElement.style.zoom=String(Math.max(.5,(Number(document.documentElement.style.zoom)||1)-.1))",
+          larger:
+            "document.documentElement.style.zoom=String(Math.min(2,(Number(document.documentElement.style.zoom)||1)+.1))",
+          reset: 'document.documentElement.style.zoom="1"',
+          up: "window.scrollBy(0,-70)",
+          down: "window.scrollBy(0,70)",
+          pageUp: "window.scrollBy(0,-innerHeight*.8)",
+          pageDown: "window.scrollBy(0,innerHeight*.8)",
+          enter: "document.activeElement?.click()",
+        };
+        try {
+          if (code[command]) {
+            run.call(browser, code[command]);
+            return;
+          }
+        } catch {}
+      }
+      this.update({
+        notice:
+          "Browser keyboard control unavailable. Try Steam + right trackpad.",
+      });
+    }
+  }
   private retries: number[] = [];
   private revision = 0;
   private writes = Promise.resolve();
@@ -161,12 +426,20 @@ class Session {
   present() {
     if (!this.view) return;
     this.cancelRetries();
+    window.clearTimeout(this.pending);
+    this.controls.stop();
+    if (this.state.mode === "pip") {
+      try {
+        this.view.GetBrowser().SetFocus?.(false);
+      } catch {}
+    }
     try {
       DFL.Navigation?.CloseSideMenus?.();
     } catch {
       /* B also dismisses Quick Access. */
     }
     this.layout();
+    if (!this.panelOpen) this.activate();
     // Steam can reset the initial bounds while the native view and menu transition settle.
     if (this.view)
       this.retries = [100, 400, 1200].map((ms) =>
@@ -255,6 +528,8 @@ class Session {
   }
   close(notice = "") {
     this.cancelRetries();
+    window.clearTimeout(this.pending);
+    this.controls.stop();
     const old = this.view;
     this.view = undefined;
     try {
@@ -313,6 +588,10 @@ function Panel({
   native?: boolean;
 }) {
   const state = R.useSyncExternalStore(s.subscribe, s.snapshot);
+  R.useEffect(() => {
+    s.panel(true);
+    return () => s.panel(false);
+  }, [s]);
   const [draft, setDraft] = R.useState("");
   const Group = (native && DFL.Focusable) || "div";
   const active = state.mode !== "closed";
@@ -398,7 +677,7 @@ function Panel({
         {active && (
           <div>
             <small>
-              Requested {rectangle(state).slice(2).join(" × ")} · alpha 2
+              Requested {rectangle(state).slice(2).join(" × ")} · alpha 3
             </small>
           </div>
         )}
@@ -417,6 +696,24 @@ function Panel({
           )}
           {state.mode === "browse" &&
             button("Resume fullscreen", () => s.present())}
+          {state.mode === "browse" && (
+            <>
+              <small>
+                {s.controllerStatus} · D-pad ← → links · A select · B back · ↑ ↓
+                or right stick scroll · L2/R2 page · L1/R1 zoom · X reset · Y
+                PiP
+              </small>
+              <Group flow-children="horizontal" style={pair}>
+                {button("Zoom −", () => s.fromMenu("smaller"))}
+                {button("Zoom +", () => s.fromMenu("larger"))}
+              </Group>
+              <Group flow-children="horizontal" style={pair}>
+                {button("Page up", () => s.fromMenu("pageUp"))}
+                {button("Page down", () => s.fromMenu("pageDown"))}
+              </Group>
+              {button("Reset zoom", () => s.fromMenu("reset"))}
+            </>
+          )}
           <Group flow-children="horizontal" style={pair}>
             {button("Back", () => s.navigate("GoBack"))}
             {button("Forward", () => s.navigate("GoForward"))}

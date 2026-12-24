@@ -2,7 +2,26 @@
 
 A single-tab Steam Deck Gaming Mode browser prototype. The Quick Access panel controls a Steam BrowserView. Switching between browsing and picture-in-picture changes the bounds and requests a change in input handling on the same live view.
 
-## Alpha 2
+## Alpha 3 · fullscreen controls
+
+Open a site, dismiss Quick Access and release the controls before navigating. Start playback, then press Y to shrink the live tab. Reopen DeckSurf and choose Expand browser to resume browsing.
+
+| Steam Deck | Fullscreen action |
+| --- | --- |
+| D-pad left / right | Previous / next focusable item |
+| A / B | Activate / browser back |
+| Right stick up or down, D-pad up or down | Scroll in steps |
+| L2 / R2 | Page up / down |
+| L1 / R1 | Zoom out / in |
+| X | Reset zoom |
+| Y | Switch to PiP |
+| Steam + X | Steam keyboard |
+
+The panel also offers zoom and page buttons. Zoom uses Chromium shortcuts, so the resulting scale depends on the client and site. Focused players may interpret arrow keys as volume changes. Try L2 or R2 instead. Use touch or Steam + right trackpad for controls outside the page's tab order. Test in Steam Home or with your game paused first. Controller observation does not block the underlying game from receiving the same buttons.
+
+The controller bridge uses the built-in controller at index 0. It stops on PiP, close and plugin unload. Input is suspended while the DeckSurf panel is mounted or a visible Steam menu or keyboard is detected. If controls fail, report the input status shown under Resume fullscreen, the Steam client build and which menu commands work.
+
+## Fullscreen and layout
 
 Opening a site requests fullscreen and dismisses Quick Access. If the menu stays open, press B. Use touch or a mouse to start playback. Reopen DeckSurf and choose **Picture in picture**. Choose **Expand browser** to interact again or **Resume fullscreen** to reapply the display bounds without navigating. The size under the hostname is the requested size, not confirmation that Steam displayed it.
 
@@ -22,7 +41,7 @@ To roll back, close the tab and uninstall DeckSurf in Decky. If Steam shows a re
 
 Only open trusted pages. The panel accepts HTTPS launch addresses. Steam handles page redirects, browser storage, cookies, media capabilities and sign-in. There is no separate private profile or guaranteed session restoration. Avoid sensitive logins until the browser integration is verified. Bookmarks save the typed address or original launch address including any query string. Do not bookmark links containing access tokens. The Python service stores explicit bookmarks and layout in preferences.json. It does not record browsing history.
 
-The alpha uses private Steam interfaces. Rendering above games, controller focus, Steam keyboard support, hardware decoding, DRM, Stremio codecs and cookie persistence need hardware validation. No streaming server is bundled. Volume adjusts only accessible audio and video elements at the moment of adjustment. Cross-origin players may ignore it. The displayed hostname identifies the launch URL, not a verified current origin. The panel uses Decky buttons with a touch fallback. The page itself has no custom controller-to-mouse translation.
+The alpha uses private Steam interfaces. Rendering above games, controller focus, Steam keyboard support, hardware decoding, DRM, Stremio codecs and cookie persistence need hardware validation. No streaming server is bundled. Volume adjusts only accessible audio and video elements at the moment of adjustment. Cross-origin players may ignore it. The displayed hostname identifies the launch URL, not a verified current origin. The panel uses Decky buttons with a touch fallback. The page uses keyboard navigation rather than an emulated pointer.
 
 ## Development
 
