@@ -24,8 +24,6 @@ Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
 const { createRoot } = await import("react-dom/client");
 const { default: plugin } = await import("../dist/index.js");
 let canZoom = true;
-let release = { status: "current" };
-let staged = { status: "invalid" };
 const gameWrites = [];
 const closedTabs = [];
 let gameStreams = [
@@ -81,6 +79,7 @@ function createView(key) {
       stacking.push(level);
     },
     SetFocus(value) {
+      tab.focused = value;
       focus.push(value);
     },
     SetAcceptsInput(v) {
@@ -151,11 +150,6 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
           removeGlobalComponent: () => (overlay = null),
         },
         async call(method, prefs, ...args) {
-          if (method === "check_update") return release;
-          if (method === "prepare_update") {
-            assert.equal(prefs, release.version);
-            return staged;
-          }
           if (method === "game_audio") {
             if (prefs === undefined) return { streams: gameStreams };
             gameWrites.push([prefs, args[0]]);
@@ -719,39 +713,48 @@ test("a late browser connection loads only its own tab and never revives a close
   assertActive(slow);
   await click("Close tab");
 });
-test("updates require a verified package and only request Decky's confirmation", async () => {
-  const requests = [];
-  window.DeckyBackend = { call: async (...args) => requests.push(args) };
-  await click("Check for updates");
-  assert.match(document.body.textContent, /up to date/);
-  release = { status: "available", version: "0.1.0-alpha.17" };
-  await click("Check for updates");
-  await click("Update to");
-  assert.match(document.body.textContent, /Could not verify/);
-  staged = {
-    status: "ready",
-    artifact: "file:///tmp/DeckySurf-update.zip",
-    digest: "a".repeat(64),
-  };
-  await click("Check for updates");
-  assert.deepEqual(requests, []);
-  await click("Update to");
-  assert.deepEqual(requests, [
-    [
-      "utilities/install_plugin",
-      staged.artifact,
-      "DeckySurf",
-      release.version,
-      staged.digest,
-      2,
-    ],
-  ]);
-  delete window.DeckyBackend;
-  await click("Check for updates");
-  await click("Update to");
-  assert.match(document.body.textContent, /manual ZIP/);
+test("keyboard can be requested repeatedly without a resize or retry clearing browser focus", async () => {
+  const urls = [];
+  window.SteamClient = { URL: { ExecuteSteamURL: (url) => urls.push(url) } };
+  assert.doesNotMatch(document.body.textContent, /Check for updates/);
   await click("Google");
-  assert.equal(findButton("Check for updates"), undefined);
+  const tab = tabs.at(-1);
+  await click("Show keyboard");
+  assert.equal(tab.focused, true);
+  const count = focus.length;
+  for (const height of [420, 800, 420, 800]) {
+    viewport.innerHeight = height;
+    await act(async () => window.dispatchEvent(new window.Event("resize")));
+  }
+  await settle();
+  assert.equal(focus.length, count);
+  await click("Show keyboard");
+  await click("Fullscreen");
+  await render(false);
+  assert.equal(tab.focused, true);
+  await render();
+  await click("Show keyboard");
+  assert.deepEqual(urls, Array(3).fill("steam://open/keyboard"));
+  await click("Back to PiP");
+  await render(false);
+  assert.equal(tab.focused, false);
+  assert.equal(tab.input, false);
+  await render();
+  await click("Show keyboard");
+  await click("New tab");
+  await click("Twitch");
+  assert.equal(tab.focused, false);
+  await click("Show keyboard");
+  assert.equal(tabs.at(-1).focused, true);
+  await click("Hide video");
+  assert.equal(tabs.at(-1).focused, false);
+  assert.ok(!findButton("Show keyboard"));
+  await click("Show video");
+  assert.equal(tabs.at(-1).input, true);
+  delete window.SteamClient;
+  await click("Show keyboard");
+  assert.match(document.body.textContent, /STEAM \+ X/);
+  await click("Close tab");
   await click("Close tab");
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {

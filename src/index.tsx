@@ -72,17 +72,7 @@ type Host = {
 const owner = "DeckySurf.PiP";
 const notification = 1; // Steam draws the UI but leaves game input with the game.
 
-type UpdateResult = {
-  status: string;
-  version?: string;
-  artifact?: string;
-  digest?: string;
-};
 type Api = {
-  call(
-    method: "check_update" | "prepare_update",
-    version?: string,
-  ): Promise<UpdateResult>;
   routerHook: {
     addGlobalComponent(key: string, component: () => React.ReactNode): void;
     removeGlobalComponent(key: string): void;
@@ -121,8 +111,8 @@ declare const DFL: {
 };
 declare global {
   interface Window {
-    DeckyBackend?: {
-      call(route: string, ...args: unknown[]): Promise<unknown>;
+    SteamClient?: {
+      URL?: { ExecuteSteamURL?(url: string): void | Promise<void> };
     };
     __DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit: {
       connect(v: number, name: string): Api;
@@ -328,21 +318,54 @@ class Session {
     try {
       // A quick switch can happen while the DevTools connection is pending.
       view.LoadURL(tab.address);
-      if (this.current === tab && !this.state.hidden) this.refresh();
-      else this.park(tab);
+      if (this.current === tab && !this.state.hidden) {
+        this.inputEnabled = undefined;
+        this.refresh();
+      } else this.park(tab);
     } catch {
       this.closeTab(tab, "Steam could not load this page.");
     }
   }
+  // Resizing for the on-screen keyboard must not release the text field's focus.
+  private inputEnabled?: boolean;
+  private setInput(browser: Browser, enabled: boolean) {
+    if (!enabled) {
+      try {
+        browser.SetFocus?.(false);
+      } catch {}
+    }
+    try {
+      browser.SetIgnoreInputEvents?.(!enabled);
+    } catch {}
+    try {
+      browser.SetIgnoreMouseEvents?.(!enabled);
+    } catch {}
+    try {
+      browser.SetAcceptsInput?.(enabled);
+    } catch {}
+  }
   private park(tab: Tab) {
     const browser = tab.view.GetBrowser();
     browser.SetVisible(false);
+    this.setInput(browser, false);
+    if (tab === this.current) this.inputEnabled = undefined;
+  }
+  async showKeyboard() {
+    const tab = this.current;
+    if (!tab || this.state.hidden || !this.panelOpen || this.state.launcher)
+      return;
+    const url = window.SteamClient?.URL;
     try {
-      browser.SetFocus?.(false);
-      browser.SetAcceptsInput?.(false);
-      browser.SetIgnoreInputEvents?.(true);
-      browser.SetIgnoreMouseEvents?.(true);
+      tab.view.GetBrowser().SetFocus?.(true);
     } catch {}
+    try {
+      if (!url?.ExecuteSteamURL) throw Error();
+      await url.ExecuteSteamURL("steam://open/keyboard");
+      if (this.current === tab) this.update({ notice: "" });
+    } catch {
+      if (this.current === tab)
+        this.update({ notice: "Select the text field and press STEAM + X." });
+    }
   }
   toggleHidden() {
     if (!this.current) return;
@@ -491,14 +514,10 @@ class Session {
       try {
         browser.SetWindowStackingOrder?.(1);
       } catch {}
-      try {
-        browser.SetFocus?.(false);
-        const interactive = this.panelOpen || this.state.mode === "fullscreen";
-        browser.SetIgnoreInputEvents?.(!interactive);
-        browser.SetIgnoreMouseEvents?.(!interactive);
-        browser.SetAcceptsInput?.(interactive);
-      } catch {
-        /* Older clients expose only some input methods. */
+      const interactive = this.panelOpen || this.state.mode === "fullscreen";
+      if (this.inputEnabled !== interactive) {
+        this.setInput(browser, interactive);
+        this.inputEnabled = interactive;
       }
     } catch {
       if (this.current)
@@ -526,6 +545,7 @@ class Session {
   private activate(tab: Tab, notice = "", hidden = false) {
     this.clearLayout();
     this.current = tab;
+    this.inputEnabled = undefined;
     if (!hidden) this.acquire();
     this.update({
       mode: this.state.mode === "closed" ? "pip" : this.state.mode,
@@ -638,33 +658,6 @@ class Session {
     } catch {
       this.update({ notice: "Navigation unavailable on this Steam build." });
     }
-  }
-  async checkUpdate() {
-    return this.api.call("check_update");
-  }
-  async installUpdate(version: string) {
-    const loader = window.DeckyBackend;
-    if (typeof loader?.call !== "function") return "unsupported";
-    const result = await this.api.call("prepare_update", version);
-    if (this.current) return "busy";
-    if (result.status !== "ready") return result.status;
-    if (
-      !result.artifact?.startsWith("file:///") ||
-      !result.artifact.endsWith("/DeckySurf-update.zip") ||
-      !result.digest ||
-      !/^[a-f0-9]{64}$/.test(result.digest)
-    )
-      return "invalid";
-    // Decky InstallType.UPDATE. This requests the prompt and never confirms it.
-    await loader.call(
-      "utilities/install_plugin",
-      result.artifact,
-      "DeckySurf",
-      version,
-      result.digest,
-      2,
-    );
-    return "prompt";
   }
   private mixTimer?: number;
   private mixSeq = 0;
@@ -916,72 +909,6 @@ function moveFocus(event: React.KeyboardEvent<HTMLDivElement>) {
   event.preventDefault();
   event.stopPropagation();
   next.focus();
-}
-
-function Updates({
-  session,
-  button,
-}: {
-  session: Session;
-  button: (
-    label: string,
-    action: () => void,
-    primary?: boolean,
-  ) => React.ReactNode;
-}) {
-  const [status, setStatus] = R.useState("");
-  const [version, setVersion] = R.useState("");
-  const busy = status === "checking" || status === "downloading";
-  async function run() {
-    if (busy) return;
-    if (version) {
-      setStatus("downloading");
-      try {
-        setStatus(await session.installUpdate(version));
-      } catch {
-        setStatus("failed");
-      }
-      setVersion("");
-    } else {
-      setStatus("checking");
-      try {
-        const result = await session.checkUpdate();
-        setVersion(result.version ?? "");
-        setStatus(result.status);
-      } catch {
-        setStatus("offline");
-      }
-    }
-  }
-  const messages: Record<string, string> = {
-    checking: "Checking GitHub…",
-    downloading: "Downloading and verifying…",
-    current: "DeckySurf is up to date.",
-    available: "Update available from GitHub.",
-    limited: "GitHub request limit reached. Try again later.",
-    invalid: "Could not verify the release. Installation stopped.",
-    busy: "Close all tabs before updating.",
-    expired: "Check for updates again.",
-    unsupported: "This Decky build needs a manual ZIP install.",
-    offline: "Could not check GitHub. Check your connection and retry.",
-    failed:
-      "Could not start the update. Try again or install the ZIP manually.",
-    prompt: "Confirm the update in Decky. If you cancelled, check again.",
-  };
-  return (
-    <>
-      {button(
-        busy
-          ? messages[status]
-          : version
-            ? "Update to " + version
-            : "Check for updates",
-        () => void run(),
-        !!version,
-      )}
-      {!busy && status && <small role="status">{messages[status]}</small>}
-    </>
-  );
 }
 
 function Panel({
@@ -1303,6 +1230,8 @@ function Panel({
           </Group>
           {state.section === "Page" && (
             <>
+              {!state.hidden &&
+                button("Show keyboard", () => void s.showKeyboard())}
               <Group flow-children="horizontal" style={pair}>
                 {button("Back", () => s.navigate("GoBack"))}
                 {button("Forward", () => s.navigate("GoForward"))}
@@ -1473,9 +1402,8 @@ function Panel({
           )}
         </>
       )}
-      {!active && <Updates session={s} button={button} />}
       <small style={{ color: "#9eb5c4", fontSize: 11 }}>
-        {active ? s.diagnostic + " · " : ""}alpha 16
+        {active ? s.diagnostic + " · " : ""}alpha 17
       </small>
     </Group>
   );

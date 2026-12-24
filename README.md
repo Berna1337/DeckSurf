@@ -11,12 +11,6 @@ Browse a guide, watch a video or listen to a podcast while playing in Steam Deck
 
 **Return to game** only closes Quick Access. If you’re in fullscreen, the browser stays fullscreen.
 
-## Updates
-
-Close all tabs and select **Check for updates** at the bottom of the home panel. Choose **Update to** followed by the version number, then confirm in Decky. Alpha builds include newer alpha releases.
-
-DeckySurf contacts [GitHub Releases](https://github.com/Berna1337/DeckySurf/releases) on request. It checks the ZIP against GitHub’s SHA-256 digest and verifies the plugin name and version before opening Decky’s installer. If your Decky version lacks the installer interface, use the manual ZIP installation above.
-
 ## Steam Deck controls
 
 Hold **STEAM** and move your thumb across the **right trackpad** to point at links and player controls. Keep holding **STEAM** while you click.
@@ -32,6 +26,8 @@ Hold **STEAM** and move your thumb across the **right trackpad** to point at lin
 | Zoom | Page → Zoom − or Zoom + |
 
 In **PiP**, keep the DeckySurf panel open to interact with the page. Closing Quick Access sends input back to the game. In **fullscreen**, you can close Quick Access and keep browsing.
+
+If **STEAM + X** stops reopening the keyboard, select the text field, then choose **Page → Show keyboard** in DeckySurf. This asks Steam to reopen the keyboard for the visible tab. Support depends on the Steam client.
 
 ## Tabs and layout
 
