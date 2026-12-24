@@ -224,10 +224,10 @@ test("quick launch moves by row vertically and column horizontally", async () =>
   assert.match(document.body.textContent, /DECKYSURF/);
   document.querySelector("button").focus();
   for (const [key, expected] of [
-    ["ArrowDown", "Twitch"],
-    ["ArrowRight", "Plex"],
-    ["ArrowUp", "YouTube"],
-    ["ArrowLeft", "Stremio"],
+    ["ArrowDown", "YouTube"],
+    ["ArrowRight", "Twitch"],
+    ["ArrowUp", "Stremio"],
+    ["ArrowLeft", "Google"],
   ]) {
     document.activeElement.dispatchEvent(
       new window.KeyboardEvent("keydown", {
@@ -547,11 +547,12 @@ test("four distinct tabs preserve zoom and pages with a single interactive view"
   await settle();
   assert.equal(guide.scales.at(-1)[2], 110);
   assert.deepEqual(guide.bounds, [0, 0, 920, 800]);
-  for (const name of ["Twitch", "Plex"]) {
+  for (const name of ["Twitch", "Google"]) {
     await click("New tab");
     await click(name);
     assertActive(tabs.at(-1));
   }
+  assert.equal(loads.at(-1), "https://www.google.com/");
   const all = liveTabs();
   assert.equal(all.length, 4);
   assert.equal(new Set(all.map((tab) => tab.key)).size, 4);
@@ -652,8 +653,8 @@ test("controller focus follows the launcher and tab rows without changing the mo
   assert.equal(document.activeElement, findButton("Return to game"));
   arrow("ArrowDown", "New tab");
   await click("New tab");
-  assert.equal(document.activeElement, findButton("Stremio"));
-  arrow("ArrowRight", "YouTube");
+  assert.equal(document.activeElement, findButton("Google"));
+  arrow("ArrowDown", "YouTube");
   await click("YouTube");
   arrow("ArrowDown", "New tab");
   arrow("ArrowDown", "2 · YouTube");
@@ -700,7 +701,7 @@ test("a late browser connection loads only its own tab and never revives a close
   assert.deepEqual(current.loads, ["https://www.youtube.com/"]);
   const closedReady = deferNextBind();
   await click("New tab");
-  await click("Plex");
+  await click("Google");
   const closed = tabs.at(-1);
   await click("Close tab");
   await closedReady();
@@ -718,7 +719,7 @@ test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = store;
   await click("Stremio");
   await click("New tab");
-  await click("Plex");
+  await click("Google");
   await click("New tab");
   await click("Twitch");
   const tokens = liveTabs().map((tab) => tab.token);

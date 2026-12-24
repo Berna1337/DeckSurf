@@ -117,10 +117,10 @@ declare global {
   }
 }
 const sites = [
+  ["Google", "https://www.google.com/"],
   ["Stremio", "https://web.stremio.com/"],
   ["YouTube", "https://www.youtube.com/"],
   ["Twitch", "https://www.twitch.tv/"],
-  ["Plex", "https://app.plex.tv/"],
 ];
 const corners = ["Top left", "Top right", "Bottom left", "Bottom right"];
 function address(raw: string) {
@@ -911,7 +911,7 @@ function Panel({
     const buttons = Array.from(
       root.querySelectorAll<HTMLElement>("button,[role=button]"),
     );
-    const target = launching ? "Stremio" : "Return to game";
+    const target = launching ? sites[0][0] : "Return to game";
     buttons.find((b) => b.textContent?.trim() === target)?.focus();
   }, [launching]);
   const button = (
@@ -1073,7 +1073,7 @@ function Panel({
             <Group key={start} flow-children="horizontal" style={pair}>
               {sites.slice(start, start + 2).map(([label, url]) => (
                 <R.Fragment key={label}>
-                  {button(label, () => s.open(url), label === "Stremio")}
+                  {button(label, () => s.open(url), label === sites[0][0])}
                 </R.Fragment>
               ))}
             </Group>
@@ -1368,7 +1368,7 @@ function Panel({
         </>
       )}
       <small style={{ color: "#9eb5c4", fontSize: 11 }}>
-        {active ? s.diagnostic + " · " : ""}alpha 14
+        {active ? s.diagnostic + " · " : ""}alpha 15
       </small>
     </Group>
   );
