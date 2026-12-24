@@ -25,6 +25,7 @@ const { createRoot } = await import("react-dom/client");
 const { default: plugin } = await import("../dist/index.js");
 let canZoom = true;
 const gameWrites = [];
+const closedTabs = [];
 let gameStreams = [
   { name: "Game · #4", key: "game4", level: 80, muted: false },
 ];
@@ -119,7 +120,10 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
             return player;
           }
           if (method === "bind_view") return canZoom;
-          if (method === "release_view") return true;
+          if (method === "release_view") {
+            if (args[0]) closedTabs.push(prefs);
+            return true;
+          }
           if (method === "scale_view") {
             scales.push(args);
             return true;
@@ -425,6 +429,7 @@ test("game and browser levels stay independent, including while hidden", async (
   await click("Choose game audio");
   await click("Game · #4");
   assert.deepEqual(gameWrites, []);
+  const closes = closedTabs.length;
   const before = player.level;
   await click("Game −");
   await click("Game −");
@@ -445,7 +450,9 @@ test("game and browser levels stay independent, including while hidden", async (
   await render(true);
   assert.match(document.body.textContent, /Start game audio/);
   assert.equal(document.querySelector('[aria-label="Game volume"]'), null);
+  assert.equal(closedTabs.length, closes);
   await click("Close tab");
+  assert.equal(closedTabs.length, closes + 1);
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = {};

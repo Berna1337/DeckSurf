@@ -36,11 +36,16 @@ class Plugin:
         folder.mkdir(parents=True, exist_ok=True)
         self.lock = asyncio.Lock()
         self.mix_lock = asyncio.Lock()
+        self.mix_token = None
+        self.originals = {}
         self.http = self.ws = self.token = None
         self.serial = 0
         self.path = folder / "preferences.json"
 
     async def _unload(self):
+        async with self.mix_lock:
+            self.mix_token = None
+            await self._restore_game_audio()
         async with self.lock:
             await self._disconnect()
 
@@ -52,6 +57,10 @@ class Plugin:
     async def bind_view(self, token):
         if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
             return False
+        async with self.mix_lock:
+            if token != self.mix_token:
+                await self._restore_game_audio()
+                self.mix_token = token
         async with self.lock:
             await self._disconnect()
             try:
@@ -72,27 +81,60 @@ class Plugin:
             await self._disconnect()
             return False
 
-    async def release_view(self, token):
+    async def release_view(self, token, closing=True):
+        restored = True
+        async with self.mix_lock:
+            if closing and token == self.mix_token:
+                self.mix_token = None
+                restored = await self._restore_game_audio()
         async with self.lock:
             if self.token == token:
                 await self._disconnect()
+
+        return restored
+
+    async def _restore_game_audio(self):
+        # Caller holds mix_lock so a delayed write cannot overwrite the reset.
+        if not self.originals:
+            return True
+        try:
+            live = {entry["key"]: (index, channels) for entry, index, channels in
+                    game_streams(json.loads(await pactl("-f", "json", "list", "sink-inputs")))}
+        except (OSError, ValueError, asyncio.TimeoutError):
+            return False
+        for key, original in list(self.originals.items()):
+            if key in live:
+                index, channels = live[key]
+                if original.keys() != channels.keys():
+                    continue
+                try:
+                    await pactl("set-sink-input-volume", str(index),
+                                *(str(original[channel]) for channel in channels))
+                except (OSError, asyncio.TimeoutError):
+                    continue
+            # A vanished stream must never be restored by index alone.
+            del self.originals[key]
+        return not self.originals
 
     async def scale_view(self, token, width, height, percent):
         method, params = viewport(width, height, percent)
         return await self._request(token, method, params) is not None
 
-    async def game_audio(self, key=None, level=None):
+    async def game_audio(self, key=None, level=None, token=None):
         """Only change an explicitly selected, still matching playback stream."""
         if key is not None and (not isinstance(key, str) or type(level) is not int or not 0 <= level <= 100):
             return {"error": "invalid"}
         async with self.mix_lock:
             try:
+                if key is not None and (not self.mix_token or token != self.mix_token):
+                    return {"error": "gone"}
                 streams = game_streams(json.loads(await pactl("-f", "json", "list", "sink-inputs")))
                 if key is None:
-                    return {"streams": [entry for entry, _ in streams]}
-                for entry, index in streams:
+                    return {"streams": [entry for entry, _, _ in streams]}
+                for entry, index, channels in streams:
                     if entry["key"] == key:
                         await pactl("set-sink-input-volume", str(index), f"{level}%")
+                        self.originals.setdefault(key, channels)
                         return {"ok": True}
                 return {"error": "gone"}
             except (OSError, ValueError, asyncio.TimeoutError):
@@ -228,10 +270,10 @@ def game_streams(rows):
                              "discord", "discordcanary", "discordptb") for v in (binary, name)):
             continue
         values = [ch.get("value") for ch in volume.values() if isinstance(ch, dict)]
-        if not values or any(type(v) is not int or v < 0 for v in values):
+        if len(values) != len(volume) or not values or any(type(v) is not int or v < 0 for v in values):
             continue
         # PipeWire's serial differentiates recycled node IDs. Do not expose media titles.
         identity = [index, props.get("object.serial"), props.get("application.process.id"), binary, name]
         label = " ".join(name.split())[:48] + f" · #{index}"
         yield {"key": json.dumps(identity), "name": label, "level": round(max(values)*100/65536),
-               "muted": row.get("mute") is True}, index
+               "muted": row.get("mute") is True}, index, dict(zip(volume, values))

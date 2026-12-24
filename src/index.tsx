@@ -70,7 +70,12 @@ type Api = {
     level: number | null,
     mute: boolean | null,
   ): Promise<AudioReport | null>;
-  call(method: "game_audio", key?: string, level?: number): Promise<MixResult>;
+  call(
+    method: "game_audio",
+    key?: string,
+    level?: number,
+    token?: string,
+  ): Promise<MixResult>;
   call(method: "read_preferences"): Promise<Preferences>;
   call(method: string, ...args: unknown[]): Promise<boolean>;
 };
@@ -278,7 +283,7 @@ class Session {
     this.binding = false;
     this.connected = ok;
     if (!ok) {
-      void this.api.call("release_view", token).catch(() => {});
+      void this.api.call("release_view", token, false).catch(() => {});
       this.update({ zoomStatus: "Unavailable" });
     }
     try {
@@ -563,7 +568,7 @@ class Session {
     this.mixTimer = window.setTimeout(async () => {
       this.mixTimer = undefined;
       const result: MixResult = await this.api
-        .call("game_audio", game.key, level)
+        .call("game_audio", game.key, level, this.token)
         .catch(() => ({ error: "unavailable" }));
       if (seq === this.mixSeq && !result?.ok)
         this.update({
@@ -661,7 +666,15 @@ class Session {
     this.layer = notification;
     window.clearTimeout(this.sizeTimer);
     if (this.token)
-      void this.api.call("release_view", this.token).catch(() => {});
+      void this.api
+        .call("release_view", this.token, true)
+        .catch(() => false)
+        .then((ok) => {
+          if (ok === false && !this.token && !this.state.notice)
+            this.update({
+              notice: "Could not restore game volume. Check the SteamOS mixer.",
+            });
+        });
     this.token = "";
     this.connected = false;
     this.binding = false;
@@ -823,7 +836,7 @@ function Panel({
         </small>
         {active && (
           <div>
-            <small>{s.diagnostic} · alpha 11</small>
+            <small>{s.diagnostic} · alpha 12</small>
           </div>
         )}
       </div>
@@ -900,7 +913,8 @@ function Panel({
               </Group>
               {button("Change game · " + state.game.name, () => void s.mixer())}
               <small>
-                SteamOS may keep the game volume after the tab closes.
+                Closing the tab restores game volume. Hiding video keeps this
+                mix.
               </small>
             </>
           ) : (
