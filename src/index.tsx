@@ -3,9 +3,12 @@ declare const SP_REACT: ReactAPI;
 const React = SP_REACT;
 const R = React;
 type Preferences = { bookmarks: string[]; corner: number; size: number };
-type Mode = "closed" | "pip";
+type Mode = "closed" | "pip" | "fullscreen";
 type State = Preferences & {
   mode: Mode;
+  pipZoom: number;
+  fullZoom: number;
+  zoomStatus: "Connecting" | "Applying" | "Ready" | "Unavailable";
   address: string;
   volume: number;
   notice: string;
@@ -47,7 +50,8 @@ type Api = {
     addGlobalComponent(key: string, component: () => React.ReactNode): void;
     removeGlobalComponent(key: string): void;
   };
-  call(method: string, ...args: unknown[]): Promise<Preferences>;
+  call(method: "read_preferences"): Promise<Preferences>;
+  call(method: string, ...args: unknown[]): Promise<boolean>;
 };
 declare const DFL: {
   getGamepadNavigationTrees?(): Array<{
@@ -137,6 +141,7 @@ function rectangle(
 ): [number, number, number, number] {
   const { w, h, left, right, bottom } = space;
   const room = Math.max(24, w - left - right);
+  if (state.mode === "fullscreen") return [left, 0, room, h - bottom];
   const width = Math.max(
     1,
     Math.min(
@@ -157,6 +162,9 @@ function rectangle(
 class Session {
   state: State = {
     mode: "closed",
+    pipZoom: 0,
+    fullZoom: 100,
+    zoomStatus: "Connecting",
     address: "",
     volume: 100,
     notice: "",
@@ -165,6 +173,98 @@ class Session {
     size: 32,
   };
   private view?: View;
+  private token = "";
+  private connected = false;
+  private binding = false;
+  private scaleKey = "";
+  private sequence = 0;
+  private sizeTimer?: number;
+  private layer = notification;
+  get zoom() {
+    if (this.state.mode === "fullscreen") return this.state.fullZoom;
+    const width = rectangle(this.state, area(this.host, this.panelOpen))[2];
+    return (
+      this.state.pipZoom ||
+      Math.min(100, Math.max(25, Math.floor((width / 640) * 100)))
+    );
+  }
+  setZoom(percent: number) {
+    const value = Math.max(25, Math.min(200, percent));
+    this.update(
+      this.state.mode === "fullscreen"
+        ? { fullZoom: value }
+        : { pipZoom: percent === 0 ? 0 : value },
+    );
+    this.scaleKey = "";
+    this.applyScale();
+  }
+  private applyScale() {
+    if (!this.connected || !this.view) return;
+    const [, , width, height] = rectangle(
+      this.state,
+      area(this.host, this.panelOpen),
+    );
+    const percent = this.zoom;
+    const key = [width, height, percent].join(":");
+    if (this.scaleKey === key) return;
+    this.scaleKey = key;
+    const seq = ++this.sequence;
+    const token = this.token;
+    window.clearTimeout(this.sizeTimer);
+    this.update({ zoomStatus: "Applying" });
+    this.sizeTimer = window.setTimeout(async () => {
+      let ok = false;
+      try {
+        ok = await this.api.call("scale_view", token, width, height, percent);
+      } catch {}
+      if (seq === this.sequence && token === this.token)
+        this.update({ zoomStatus: ok ? "Ready" : "Unavailable" });
+    }, 65);
+  }
+  private async bind(view: View) {
+    this.binding = true;
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    const token = Array.from(bytes, (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+    this.token = token;
+    let timer: number | undefined;
+    let ok = false;
+    try {
+      view.LoadURL("about:blank#decksurf-" + token);
+      ok = await Promise.race([
+        this.api.call("bind_view", token),
+        new Promise<false>((resolve) => {
+          timer = window.setTimeout(() => resolve(false), 2400);
+        }),
+      ]);
+    } catch {
+    } finally {
+      window.clearTimeout(timer);
+    }
+    if (this.token !== token || view !== this.view) return;
+    this.binding = false;
+    this.connected = ok;
+    if (!ok) {
+      void this.api.call("release_view", token).catch(() => {});
+      this.update({ zoomStatus: "Unavailable" });
+    }
+    try {
+      view.LoadURL(this.state.address);
+      this.refresh();
+    } catch {
+      this.close("Steam could not load this page.");
+    }
+  }
+  switchMode(mode: "pip" | "fullscreen") {
+    if (!this.view || this.state.mode === mode) return;
+    this.release();
+    this.layer = mode === "fullscreen" ? 2 : notification;
+    this.acquire();
+    this.update({ mode });
+    this.refresh();
+  }
+
   private host?: Host;
   private lease?: Composition;
   private panelOpen = false;
@@ -210,7 +310,7 @@ class Session {
     )
       return;
     try {
-      store.AddMinimumCompositionStateRequest(notification, owner);
+      store.AddMinimumCompositionStateRequest(this.layer, owner);
       this.lease = store;
     } catch {
       /* Use the global composition component on older Steam clients. */
@@ -220,7 +320,7 @@ class Session {
     const store = this.lease;
     this.lease = undefined;
     try {
-      store?.RemoveMinimumCompositionStateRequest(notification, owner);
+      store?.RemoveMinimumCompositionStateRequest(this.layer, owner);
     } catch {
       /* Steam window was destroyed. */
     }
@@ -287,14 +387,16 @@ class Session {
       browser.SetBounds(...bounds);
       browser.SetVisible(true);
       this.lastRect = bounds.join(",");
+      this.applyScale();
       try {
         browser.SetWindowStackingOrder?.(1);
       } catch {}
       try {
         browser.SetFocus?.(false);
-        browser.SetIgnoreInputEvents?.(!this.panelOpen);
-        browser.SetIgnoreMouseEvents?.(!this.panelOpen);
-        browser.SetAcceptsInput?.(this.panelOpen);
+        const interactive = this.panelOpen || this.state.mode === "fullscreen";
+        browser.SetIgnoreInputEvents?.(!interactive);
+        browser.SetIgnoreMouseEvents?.(!interactive);
+        browser.SetAcceptsInput?.(interactive);
       } catch {
         /* Older clients expose only some input methods. */
       }
@@ -332,9 +434,16 @@ class Session {
       if (this.host && this.host !== host) this.close();
       this.host = host;
       this.acquire();
+      const fresh = !this.view;
       this.view ??= host.CreateBrowserView("decksurf-main");
-      this.view.LoadURL(url);
-      this.update({ mode: "pip", address: url, notice: "", volume: 100 });
+      this.update({
+        mode: fresh ? "pip" : this.state.mode,
+        address: url,
+        notice: "",
+        volume: 100,
+      });
+      if (fresh) void this.bind(this.view);
+      else if (!this.binding) this.view.LoadURL(url);
       this.refresh();
       if (this.view) this.monitor();
     } catch {
@@ -375,6 +484,14 @@ class Session {
     window.clearInterval(this.watch);
     this.watch = undefined;
     this.release();
+    this.layer = notification;
+    window.clearTimeout(this.sizeTimer);
+    if (this.token)
+      void this.api.call("release_view", this.token).catch(() => {});
+    this.token = "";
+    this.connected = false;
+    this.binding = false;
+    this.scaleKey = "";
     this.host = undefined;
     this.lastRect = "";
     const old = this.view;
@@ -384,7 +501,14 @@ class Session {
     } catch {
       notice = "Steam could not close the view. Restart Steam.";
     }
-    this.update({ mode: "closed", address: "", notice });
+    this.update({
+      mode: "closed",
+      address: "",
+      notice,
+      zoomStatus: "Connecting",
+      pipZoom: 0,
+      fullZoom: 100,
+    });
   }
 }
 
@@ -523,7 +647,7 @@ function Panel({
         </small>
         {active && (
           <div>
-            <small>{s.diagnostic} · alpha 4</small>
+            <small>{s.diagnostic} · alpha 5</small>
           </div>
         )}
       </div>
@@ -537,24 +661,56 @@ function Panel({
           {button(
             "Return to game",
             () => {
+              s.switchMode("pip");
               DFL.Navigation?.CloseSideMenus?.();
             },
             true,
           )}
+          {button(
+            state.mode === "pip" ? "Expand to fullscreen" : "Back to PiP",
+            () => s.switchMode(state.mode === "pip" ? "fullscreen" : "pip"),
+          )}
           <small>
-            Use touch while this panel is open. Close the menu to play.
+            {state.mode === "pip"
+              ? "Touch the page here. Close the menu to play."
+              : "Close the menu for the full display. Reopen DeckSurf to return to PiP."}
           </small>
-          {[0, 2].map((start) => (
-            <Group key={start} flow-children="horizontal" style={pair}>
-              {[start, start + 1].map((c) => (
-                <R.Fragment key={c}>
-                  {button((state.corner === c ? "✓ " : "") + corners[c], () =>
-                    s.save({ corner: c }),
-                  )}
-                </R.Fragment>
-              ))}
-            </Group>
-          ))}
+          <strong>
+            {state.zoomStatus === "Unavailable"
+              ? "Zoom unavailable on this tab"
+              : state.zoomStatus === "Connecting"
+                ? "Connecting zoom…"
+                : "Page zoom · " +
+                  s.zoom +
+                  "%" +
+                  (state.zoomStatus === "Applying" ? " …" : "")}
+          </strong>
+          {state.zoomStatus !== "Unavailable" && (
+            <>
+              <Group flow-children="horizontal" style={pair}>
+                {button("Zoom −", () => s.setZoom(s.zoom - 10))}
+                {button("Zoom +", () => s.setZoom(s.zoom + 10))}
+              </Group>
+              <Group flow-children="horizontal" style={pair}>
+                {button("100%", () => s.setZoom(100))}
+                {button(state.mode === "pip" ? "Auto fit" : "75%", () =>
+                  s.setZoom(state.mode === "pip" ? 0 : 75),
+                )}
+              </Group>
+            </>
+          )}
+          {state.mode === "pip" &&
+            [0, 2].map((start) => (
+              <Group key={start} flow-children="horizontal" style={pair}>
+                {[start, start + 1].map((c) => (
+                  <R.Fragment key={c}>
+                    {button((state.corner === c ? "✓ " : "") + corners[c], () =>
+                      s.save({ corner: c }),
+                    )}
+                  </R.Fragment>
+                ))}
+              </Group>
+            ))}
           <Group flow-children="horizontal" style={pair}>
             {button("Back", () => s.navigate("GoBack"))}
             {button("Forward", () => s.navigate("GoForward"))}
@@ -665,15 +821,15 @@ export default function DeckSurf() {
   const api = bridge.connect(2, "DeckSurf");
   const useComposition = compositionHook();
   const session = new Session(api, !!useComposition);
-  function Surface() {
-    useComposition?.(notification);
+  function Surface({ level }: { level: number }) {
+    useComposition?.(level);
     return null;
   }
   function Overlay() {
     const state = R.useSyncExternalStore(session.subscribe, session.snapshot);
     return state.mode === "closed" || session.direct ? null : (
       <Boundary fallback={null}>
-        <Surface />
+        <Surface level={state.mode === "fullscreen" ? 2 : notification} />
       </Boundary>
     );
   }

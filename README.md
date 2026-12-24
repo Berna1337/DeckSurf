@@ -2,21 +2,21 @@
 
 A single-tab picture-in-picture browser for Steam Deck Gaming Mode.
 
-## Alpha 4 · PiP only
+## Alpha 5 · page zoom and fullscreen
 
-1. Download the versioned DeckSurf ZIP from [Releases](https://github.com/Berna1337/DeckSurf/releases). Leave it zipped.
-2. Install the plugin ZIP through Decky Developer settings. Disable any other PiP plugins for the first test.
-3. Open DeckSurf in Quick Access. Choose a site or enter an HTTPS address. The tab opens directly in PiP. Leave Quick Access open while using touch or a mouse to start playback. Steam + X opens the Steam keyboard where available.
-4. Choose one of the four corners and adjust the width. The view moves clear of the menu. Choose **Return to game** or dismiss the menu with B. DeckSurf requests a non-interactive overlay without reloading the page.
-5. Reopen the panel to adjust the same tab. Choosing a site again reloads its launch address. Close tab stops playback and releases the overlay.
+1. Download the versioned DeckSurf ZIP from [Releases](https://github.com/Berna1337/DeckSurf/releases). Install it through Decky Developer settings without unzipping.
+2. Launch a site from Quick Access. PiP starts in **Auto fit**, which requests a page at least 640 CSS pixels wide where the 25% minimum allows. The width slider still controls the physical window.
+3. Choose **Expand to fullscreen** for sign-in and cookie dialogs. Touch the page as in PiP. With the panel open the page uses the remaining space. Dismiss Quick Access to fill the display. Reopen it for controls.
+4. Use **Zoom −** or **Zoom +** in either mode, from 25% to 200%. Try 75% for Twitch. Select **100%** to restore normal rendering. Each mode remembers its own zoom until you close the tab.
+5. Choose **Back to PiP** or **Return to game**. Switching modes does not reload the site. Return to game also dismisses Quick Access. A site's own fullscreen button is separate from DeckSurf's window controls.
 
-The status line reports **Native** for a direct Steam notification layer request, **Fallback** for the older UI hook, or **No overlay API** when neither is available. The numbers show the Steam viewport, requested video dimensions and position. They do not confirm successful rendering. If the tab disappears after closing Quick Access, include this line and your Steam client version in the report.
-
-Fullscreen and its controller shortcuts are disabled in this build. Existing bookmarks, width and corner preferences are retained.
+No custom controller bindings. The panel reports Native, Fallback or No overlay API and requested coordinates. Zoom unavailable means the local browser connection or scaling request failed. The page remains usable. Close the tab and reopen to retry.
 
 To roll back, close the tab and uninstall DeckSurf in Decky. If Steam shows a render error, use its touchscreen option to disable DeckSurf and restart Steam.
 
 ## Privacy and limitations
+
+Zoom uses the existing local Chromium debugging interface that Decky uses. The backend matches a unique blank page created for this view before it loads your site. It accepts only viewport dimensions and scale for that session, and drops the connection on close. It does not enable remote debugging or open a network listener. The feature requires aiohttp in the Decky runtime and a compatible Steam browser. The scale label reflects Chromium accepting the request, not verification of the page layout.
 
 Only open trusted pages. The panel accepts HTTPS launch addresses. Steam handles page redirects, browser storage, cookies, media capabilities and sign-in. There is no separate private profile or guaranteed session restoration. Avoid sensitive logins until the browser integration is verified. Bookmarks save the typed address or original launch address including any query string. Do not bookmark links containing access tokens. The Python service stores explicit bookmarks and layout in preferences.json. It does not record browsing history.
 
@@ -26,7 +26,7 @@ The alpha uses private Steam interfaces. Rendering above games, controller focus
 
 Use Node 24, npm and Python 3.11+. Run npm ci --ignore-scripts then npm run package. This type-checks and compiles the frontend, runs React DOM tests against a simulated Steam host, tests Python persistence and checks the ZIP. GitHub Actions repeats this process and uploads a build artifact when the repository is hosted. Changes to the alpha version on main trigger prerelease packaging.
 
-The TypeScript entry point isolates view ownership in Session. The panel mounts independently. The Python backend only handles preferences. This is an independent implementation inspired by the BrowserView experiments in Raanh/DeckyPiP and rossimo/decky-pip. No upstream plugin bundle or vendored node_modules is shipped.
+The TypeScript entry point isolates view ownership in Session. The panel mounts independently. The Python backend handles preferences and viewport scaling. This is an independent implementation inspired by the BrowserView experiments in Raanh/DeckyPiP and rossimo/decky-pip. No upstream plugin bundle or vendored node_modules is shipped.
 
 ## Hardware acceptance checklist
 

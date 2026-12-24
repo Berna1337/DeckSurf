@@ -13,6 +13,8 @@ Object.assign(globalThis, {
 Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
 const { createRoot } = await import("react-dom/client");
 const { default: plugin } = await import("../dist/index.js");
+let canZoom = true;
+const scales = [];
 let loads = [],
   inputs = [],
   bounds = [],
@@ -62,7 +64,9 @@ const store = {
       views++;
       return {
         GetBrowser: () => browser,
-        LoadURL: (url) => loads.push(url),
+        LoadURL: (url) => {
+          if (!url.startsWith("about:blank#decksurf-")) loads.push(url);
+        },
         Destroy: () => destroyed++,
       };
     },
@@ -88,7 +92,13 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
           addGlobalComponent: (_, c) => (overlay = c),
           removeGlobalComponent: () => (overlay = null),
         },
-        async call(method, prefs) {
+        async call(method, prefs, ...args) {
+          if (method === "bind_view") return canZoom;
+          if (method === "release_view") return true;
+          if (method === "scale_view") {
+            scales.push(args);
+            return true;
+          }
           if (method === "read_preferences")
             return { size: 32, corner: 1, bookmarks: [] };
           writes.push(prefs);
@@ -159,10 +169,7 @@ test("direct PiP survives panel dismissal without releasing the overlay", async 
   await click("Stremio");
   assert.equal(dismissals, 0);
   assert.match(document.body.textContent, /Native/);
-  assert.doesNotMatch(
-    document.body.textContent,
-    /fullscreen|Expand browser|Zoom/,
-  );
+  assert.match(document.body.textContent, /Expand to fullscreen/);
   assert.deepEqual(requests, [[1, "DeckSurf.PiP"]]);
   assert.deepEqual(bounds.at(-1), [498, 12, 410, 231]);
   assert.equal(inputs.at(-1), true);
@@ -174,7 +181,9 @@ test("direct PiP survives panel dismissal without releasing the overlay", async 
   assert.equal(stacking.at(-1), 1);
   assert.equal(releases.length, 0);
   bounds.push([0, 0, 1, 1]);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
   assert.deepEqual(bounds.at(-1), [858, 12, 410, 231]);
   assert.equal(destroyed, 0);
   await render();
@@ -187,7 +196,7 @@ test("all four corners stay within Steam bounds with and without Quick Access", 
     [1920, 1080],
   ]) {
     Object.assign(viewport, { innerWidth: w, innerHeight: h });
-    window.dispatchEvent(new window.Event("resize"));
+    await act(async () => window.dispatchEvent(new window.Event("resize")));
     for (const [i, name] of [
       "Top left",
       "Top right",
@@ -220,7 +229,53 @@ test("all four corners stay within Steam bounds with and without Quick Access", 
   assert.equal(destroyed, 1);
   assert.deepEqual(releases, requests);
 });
+test("fullscreen and PiP retain independent scales on one live page", async () => {
+  Object.assign(viewport, { innerWidth: 1280, innerHeight: 800 });
+  const settle = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+  await click("Twitch");
+  await settle();
+  const count = loads.length;
+  assert.deepEqual(scales.at(-1), [512, 288, 80]);
+  await click("Zoom −");
+  await settle();
+  assert.deepEqual(scales.at(-1), [512, 288, 70]);
+  await click("Expand to fullscreen");
+  await settle();
+  assert.deepEqual(bounds.at(-1), [0, 0, 920, 800]);
+  assert.deepEqual(scales.at(-1), [920, 800, 100]);
+  await click("75%");
+  await render(false);
+  await settle();
+  assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
+  assert.deepEqual(scales.at(-1), [1280, 800, 75]);
+  assert.equal(inputs.at(-1), true);
+  await render();
+  await click("Zoom +");
+  await settle();
+  assert.deepEqual(scales.at(-1), [920, 800, 85]);
+  await click("Back to PiP");
+  await settle();
+  assert.deepEqual(scales.at(-1), [512, 288, 70]);
+  await click("Auto fit");
+  await settle();
+  assert.deepEqual(scales.at(-1), [512, 288, 80]);
+  assert.equal(loads.length, count);
+  await click("Close tab");
+  assert.deepEqual(releases, requests);
+});
+test("no zoom service still loads the site and reports unavailable", async () => {
+  canZoom = false;
+  await click("YouTube");
+  assert.match(document.body.textContent, /Zoom unavailable/);
+  assert.equal(loads.at(-1), "https://www.youtube.com/");
+  await click("Close tab");
+  canZoom = true;
+});
 test("rejects invalid URLs and stores only deliberate bookmarks", async () => {
+  const count = loads.length;
   for (const raw of [
     "http://example.org",
     "file:///tmp/x",
@@ -229,7 +284,7 @@ test("rejects invalid URLs and stores only deliberate bookmarks", async () => {
   ]) {
     await change("Web address", raw);
     await click("Open");
-    assert.equal(loads.length, 1);
+    assert.equal(loads.length, count);
   }
   await change("Web address", "example.org");
   await click("Open");
