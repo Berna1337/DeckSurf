@@ -1,7 +1,9 @@
+import asyncio
 import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.modules["decky"] = types.SimpleNamespace()
 import main
@@ -44,15 +46,92 @@ class Preferences(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(main.owned_target([dict(view,id="../other")],token))
 
 
+class Views(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        main.decky.DECKY_PLUGIN_SETTINGS_DIR = folder.name
+        self.plugin = main.Plugin()
+        await self.plugin._main()
+        self.addAsyncCleanup(self.plugin._unload)
+
+    async def test_independent_connections_and_limit(self):
+        tokens = [c * 32 for c in "abcde"]
+        targets = [dict(type="page", url="about:blank#decksurf-" + t, id=f"tab{i}")
+                   for i, t in enumerate(tokens)]
+        sessions = []
+        def session(**kwargs):
+            client = MagicMock()
+            client.get.return_value.__aenter__.return_value.json = AsyncMock(return_value=targets)
+            client.close = AsyncMock()
+            client.ws_connect = AsyncMock(return_value=AsyncMock())
+            sessions.append(client)
+            return client
+
+        module = types.SimpleNamespace(ClientSession=session, ClientTimeout=MagicMock())
+        with patch.dict(sys.modules, {"aiohttp": module}):
+            self.assertTrue(all(await asyncio.gather(*(self.plugin.bind_view(t) for t in tokens[:4]))))
+            self.assertFalse(await self.plugin.bind_view(tokens[4]))
+            self.assertEqual(len(sessions), 4)
+            for i, client in enumerate(sessions):
+                self.assertTrue(client.ws_connect.await_args.args[0].endswith(f"/page/tab{i}"))
+                client.close.assert_not_awaited()
+
+            sockets = [client.ws_connect.return_value for client in sessions]
+            sockets[0].receive_json.return_value = {"id": 1, "result": {}}
+            audio = {"found": True, "muted": False, "level": 52}
+            sockets[1].receive_json.return_value = {"id": 1, "result": {"result": {"value": audio}}}
+            self.assertTrue(await self.plugin.scale_view(tokens[0], 300, 180, 75))
+            self.assertEqual(await self.plugin.player_audio(tokens[1]), audio)
+            self.assertEqual(sockets[0].send_json.await_args.args[0]["method"], "Emulation.setDeviceMetricsOverride")
+            self.assertEqual(sockets[1].send_json.await_args.args[0]["method"], "Runtime.evaluate")
+
+            sockets[2].receive_json.side_effect = OSError("closed")
+            self.assertIsNone(await self.plugin.player_audio(tokens[2]))
+            sessions[2].close.assert_awaited_once()
+            self.assertTrue(await self.plugin.release_view(tokens[0]))
+            sessions[0].close.assert_awaited_once()
+            self.assertIsNone(await self.plugin.player_audio(tokens[0]))
+            self.assertTrue(await self.plugin.bind_view(tokens[4]))
+            sessions[1].close.assert_not_awaited()
+            sessions[3].close.assert_not_awaited()
+            await self.plugin._unload()
+            for client in sessions:
+                client.close.assert_awaited_once()
+            self.assertFalse(await self.plugin.bind_view(tokens[0]))
+
+    async def test_release_during_bind_does_not_resurrect_closed_view(self):
+        token = "a" * 32
+        entered, resume = asyncio.Event(), asyncio.Event()
+        async def delay(**kwargs):
+            entered.set()
+            await resume.wait()
+            return []
+        client = MagicMock()
+        client.get.return_value.__aenter__.return_value.json = delay
+        client.close = AsyncMock()
+        module = types.SimpleNamespace(ClientSession=MagicMock(return_value=client), ClientTimeout=MagicMock())
+        with patch.dict(sys.modules, {"aiohttp": module}):
+            binding = asyncio.create_task(self.plugin.bind_view(token))
+            await asyncio.wait_for(entered.wait(), 1)
+            closing = asyncio.create_task(self.plugin.release_view(token))
+            await asyncio.sleep(0)
+            resume.set()
+            self.assertFalse(await binding)
+            self.assertTrue(await closing)
+            client.close.assert_awaited_once()
+            self.assertIsNone(await self.plugin.player_audio(token))
+            self.assertNotIn(token, self.plugin.views)
+
+
 class Mixer(unittest.IsolatedAsyncioTestCase):
     async def test_only_selected_stream_and_reject_reused_index(self):
-        from unittest.mock import patch
         import json
         plugin = main.Plugin()
         with tempfile.TemporaryDirectory() as folder:
             main.decky.DECKY_PLUGIN_SETTINGS_DIR = folder
             await plugin._main()
-            plugin.mix_token = "tab"
+            plugin.views["tab"] = main._ViewConnection()
             def stream(index, name, role="game"):
                 return dict(index=index, properties={"application.name": name, "media.role": role,
                               "object.serial": "99", "media.name": "private title"},
@@ -79,13 +158,12 @@ class Mixer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await plugin.game_audio(), {"error":"unavailable"})
 
     async def test_close_and_unload_restore_first_levels(self):
-        from unittest.mock import patch
         import json
         with tempfile.TemporaryDirectory() as folder:
             main.decky.DECKY_PLUGIN_SETTINGS_DIR = folder
             plugin = main.Plugin()
             await plugin._main()
-            plugin.mix_token = "tab"
+            plugin.views["tab"] = main._ViewConnection()
             rows = [dict(index=i, properties={"application.name":"Game", "object.serial":str(i)},
                          volume={"left":{"value":65536}, "right":{"value":right}})
                     for i, right in [(4,65536), (5,32000), (6,65536)]]
@@ -101,18 +179,25 @@ class Mixer(unittest.IsolatedAsyncioTestCase):
                 rows[0]["volume"]["left"]["value"] = 26214
                 await plugin.game_audio(keys[0],20,"tab")
                 writes.clear()
+                plugin.views["guide"] = main._ViewConnection()
                 await plugin.release_view("tab",False)
                 await plugin.release_view("stale")
                 self.assertEqual(writes,[])
                 rows[2]["properties"]["object.serial"] = "new"
                 self.assertTrue(await plugin.release_view("tab"))
+                self.assertEqual(writes, [])
+                self.assertEqual(await plugin.game_audio(keys[0], 10, "tab"), {"error":"gone"})
+                self.assertEqual(await plugin.game_audio(keys[0], 10, "guide"), {"ok":True})
+                writes.clear()
+                self.assertTrue(await plugin.release_view("guide"))
                 self.assertEqual(writes,[("set-sink-input-volume","4","65536","65536"),
                                          ("set-sink-input-volume","5","65536","32000")])
                 self.assertEqual(await plugin.game_audio(keys[0],20,"tab"),{"error":"gone"})
                 writes.clear()
                 await plugin._unload()
                 self.assertEqual(writes,[])
-                plugin.mix_token = "next"
+                await plugin._main()
+                plugin.views["next"] = main._ViewConnection()
                 await plugin.game_audio(keys[1],5,"next")
                 await plugin._unload()
                 self.assertEqual(writes[-1],("set-sink-input-volume","5","65536","32000"))

@@ -44,27 +44,76 @@ const requests = [],
 const focus = [];
 const viewport = { innerWidth: 1280, innerHeight: 800 };
 const visibility = [];
-const browser = {
-  SetWindowStackingOrder(level) {
-    stacking.push(level);
-  },
-  SetFocus(value) {
-    focus.push(value);
-  },
-  SetAcceptsInput(v) {
-    assert.equal(this, browser);
-    inputs.push(v);
-  },
-  SetBounds(...args) {
-    bounds.push(args);
-  },
-  SetVisible(v) {
-    visibility.push(v);
-  },
-  ExecuteJavascript(code) {
-    scripts.push(code);
-  },
-};
+const tabs = [];
+const liveTabs = () => tabs.filter((tab) => !tab.destroyed);
+const boundTab = (token) => tabs.find((tab) => tab.token === token);
+let nextBind;
+function deferNextBind() {
+  let resolve;
+  nextBind = new Promise((done) => {
+    resolve = done;
+  });
+  return () => act(async () => resolve(true));
+}
+function assertActive(expected) {
+  assert.ok(liveTabs().includes(expected));
+  for (const tab of liveTabs()) {
+    assert.equal(tab.visible, tab === expected, "visibility for " + tab.key);
+    assert.equal(tab.input, tab === expected, "input for " + tab.key);
+  }
+}
+function createView(key) {
+  const tab = {
+    key,
+    player: liveTabs().length ? { ...player } : player,
+    visible: false,
+    input: false,
+    loads: [],
+    scales: [],
+    destroyed: false,
+  };
+  tabs.push(tab);
+  views++;
+  const browser = {
+    SetWindowStackingOrder(level) {
+      stacking.push(level);
+    },
+    SetFocus(value) {
+      focus.push(value);
+    },
+    SetAcceptsInput(v) {
+      assert.equal(this, browser);
+      tab.input = v;
+      inputs.push(v);
+    },
+    SetBounds(...args) {
+      tab.bounds = args;
+      bounds.push(args);
+    },
+    SetVisible(v) {
+      tab.visible = v;
+      visibility.push(v);
+    },
+    ExecuteJavascript(code) {
+      scripts.push(code);
+    },
+  };
+  return {
+    GetBrowser: () => browser,
+    LoadURL: (url) => {
+      const prefix = "about:blank#decksurf-";
+      if (url.startsWith(prefix)) tab.token = url.slice(prefix.length);
+      else {
+        tab.loads.push(url);
+        loads.push(url);
+      }
+    },
+    Destroy: () => {
+      tab.destroyed = true;
+      destroyed++;
+    },
+  };
+}
 const store = {
   GamepadUIMainWindowInstance: {
     BrowserWindow: viewport,
@@ -76,16 +125,7 @@ const store = {
         releases.push(args);
       },
     },
-    CreateBrowserView() {
-      views++;
-      return {
-        GetBrowser: () => browser,
-        LoadURL: (url) => {
-          if (!url.startsWith("about:blank#decksurf-")) loads.push(url);
-        },
-        Destroy: () => destroyed++,
-      };
-    },
+    CreateBrowserView: createView,
   },
 };
 let dismissals = 0;
@@ -115,16 +155,23 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
             return { ok: true };
           }
           if (method === "player_audio") {
-            if (args[0] !== null) player.level = args[0];
-            if (args[1] !== null) player.muted = args[1];
-            return player;
+            const media = boundTab(prefs)?.player;
+            if (!media?.found) return { found: false };
+            if (args[0] !== null) media.level = args[0];
+            if (args[1] !== null) media.muted = args[1];
+            return { ...media };
           }
-          if (method === "bind_view") return canZoom;
+          if (method === "bind_view") {
+            const result = nextBind ?? canZoom;
+            nextBind = undefined;
+            return result;
+          }
           if (method === "release_view") {
             if (args[0]) closedTabs.push(prefs);
             return true;
           }
           if (method === "scale_view") {
+            boundTab(prefs).scales.push(args);
             scales.push(args);
             return true;
           }
@@ -149,10 +196,13 @@ async function render(panel = true) {
     ),
   );
 }
-async function click(label) {
-  const button = [...document.querySelectorAll("button")].find((b) =>
+function findButton(label) {
+  return [...document.querySelectorAll("button")].find((b) =>
     b.textContent.startsWith(label),
   );
+}
+async function click(label) {
+  const button = findButton(label);
   assert.ok(button, label);
   await act(async () => button.click());
 }
@@ -203,7 +253,7 @@ test("direct PiP survives panel dismissal without releasing the overlay", async 
   );
   assert.equal(dismissals, 0);
   assert.match(document.body.textContent, /Native/);
-  assert.match(document.body.textContent, /Expand to fullscreen/);
+  assert.match(document.body.textContent, /Fullscreen/);
   assert.deepEqual(requests, [[1, "DeckSurf.PiP"]]);
   assert.deepEqual(bounds.at(-1), [498, 12, 410, 231]);
   assert.equal(inputs.at(-1), true);
@@ -223,6 +273,7 @@ test("direct PiP survives panel dismissal without releasing the overlay", async 
   await render();
 });
 test("all four corners stay within Steam bounds with and without Quick Access", async () => {
+  await click("Layout");
   for (const [w, h] of [
     [1280, 800],
     [960, 600],
@@ -256,6 +307,7 @@ test("all four corners stay within Steam bounds with and without Quick Access", 
   assert.equal(views, 1);
   assert.equal(loads.length, 1);
   await change("Width", "40");
+  await click("Audio");
   await change("Volume", "60");
   await act(async () => {
     await new Promise((r) => setTimeout(r, 150));
@@ -280,11 +332,15 @@ test("fullscreen and PiP retain independent scales on one live page", async () =
   await click("Zoom −");
   await settle();
   assert.deepEqual(scales.at(-1), [512, 288, 70]);
-  await click("Expand to fullscreen");
+  await click("Fullscreen");
   await settle();
   assert.deepEqual(bounds.at(-1), [0, 0, 920, 800]);
   assert.deepEqual(scales.at(-1), [920, 800, 100]);
   await click("75%");
+  const previous = dismissals;
+  await click("Return to game");
+  assert.equal(dismissals, previous + 1);
+  assert.equal(requests.at(-1)[0], 2);
   await render(false);
   await settle();
   assert.deepEqual(bounds.at(-1), [0, 0, 1280, 800]);
@@ -316,7 +372,7 @@ test("stale keyboard tree never reserves a bottom strip", async () => {
     },
   ];
   await click("Stremio");
-  await click("Expand to fullscreen");
+  await click("Fullscreen");
   await render(false);
   for (const height of [800, 500, 400]) {
     viewport.innerHeight = height;
@@ -325,6 +381,7 @@ test("stale keyboard tree never reserves a bottom strip", async () => {
   }
   await render();
   await click("Back to PiP");
+  await click("Layout");
   for (const position of ["Bottom left", "Bottom right"]) {
     await click(position);
     await render(false);
@@ -354,7 +411,7 @@ test("hidden video stays hidden through resize and menu dismissal, then restores
   const count = loads.length,
     original = views;
   for (const full of [false, true]) {
-    if (full) await click("Expand to fullscreen");
+    if (full) await click("Fullscreen");
     const layer = full ? 2 : 1;
     const saved = bounds.at(-1);
     await click("Hide video");
@@ -409,10 +466,13 @@ test("rejects invalid URLs and stores only deliberate bookmarks", async () => {
   await click("Open");
   assert.equal(loads.at(-1), "https://example.org/");
   assert.deepEqual(writes.at(-1).bookmarks, []);
+  await click("Open here");
+  await change("Web address", "example.org");
   await click("Bookmark");
   assert.deepEqual(writes.at(-1).bookmarks, ["https://example.org/"]);
   await click("Remove");
   assert.deepEqual(writes.at(-1).bookmarks, []);
+  await click("Cancel");
   await click("Close tab");
 });
 test("missing composition API is visible and does not prevent navigation", async () => {
@@ -426,6 +486,7 @@ test("missing composition API is visible and does not prevent navigation", async
 });
 test("game and browser levels stay independent, including while hidden", async () => {
   await click("YouTube");
+  await click("Audio");
   await click("Choose game audio");
   await click("Game · #4");
   assert.deepEqual(gameWrites, []);
@@ -454,15 +515,216 @@ test("game and browser levels stay independent, including while hidden", async (
   await click("Close tab");
   assert.equal(closedTabs.length, closes + 1);
 });
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 175));
+  });
+test("four distinct tabs preserve zoom and pages with a single interactive view", async () => {
+  const count = closedTabs.length;
+  await click("YouTube");
+  await click("Fullscreen");
+  await click("75%");
+  await settle();
+  const first = tabs.at(-1);
+  assertActive(first);
+  assert.equal(first.scales.at(-1)[2], 75);
+  await click("New tab");
+  await click("Cancel");
+  assertActive(first);
+  assert.equal(liveTabs().length, 1);
+  await click("New tab");
+  await change("Web address", "file:///etc/hosts");
+  await click("Open");
+  assert.equal(liveTabs().length, 1);
+  await change("Web address", "guide.example.org");
+  await click("Open");
+  const guide = tabs.at(-1);
+  assertActive(guide);
+  await click("Zoom +");
+  await settle();
+  assert.equal(guide.scales.at(-1)[2], 110);
+  assert.deepEqual(guide.bounds, [0, 0, 920, 800]);
+  for (const name of ["Twitch", "Plex"]) {
+    await click("New tab");
+    await click(name);
+    assertActive(tabs.at(-1));
+  }
+  const all = liveTabs();
+  assert.equal(all.length, 4);
+  assert.equal(new Set(all.map((tab) => tab.key)).size, 4);
+  assert.equal(new Set(all.map((tab) => tab.token)).size, 4);
+  assert.ok(!findButton("New tab"));
+  const loadsBefore = loads.length;
+  await click("1 · ");
+  await settle();
+  assertActive(first);
+  assert.equal(first.scales.at(-1)[2], 75);
+  assert.match(document.body.textContent, /Page zoom · 75%/);
+  await click("2 · ");
+  await settle();
+  assertActive(guide);
+  assert.equal(guide.scales.at(-1)[2], 110);
+  assert.match(document.body.textContent, /110%/);
+  assert.equal(loads.length, loadsBefore);
+  assert.equal(closedTabs.length, count);
+  await click("Open here");
+  await click("Stremio");
+  assert.deepEqual(guide.loads, [
+    "https://guide.example.org/",
+    "https://web.stremio.com/",
+  ]);
+  assert.equal(liveTabs().length, 4);
+  await click("Close tab");
+  assert.equal(guide.destroyed, true);
+  assert.equal(liveTabs().length, 3);
+  assert.ok(findButton("New tab"));
+  assert.equal(closedTabs.at(-1), guide.token);
+  const neighbor = liveTabs().find((tab) => tab.visible);
+  assert.ok(neighbor === first || neighbor === all[2]);
+  assertActive(neighbor);
+  for (let i = 0; i < 3; i++) await click("Close tab");
+  assert.equal(liveTabs().length, 0);
+  assert.equal(closedTabs.length, count + 4);
+  assert.deepEqual(releases, requests);
+});
+test("guide leaves game mix intact and shares controls with hidden media", async () => {
+  gameStreams = [{ name: "Game · #4", key: "game4", level: 80, muted: false }];
+  player = { found: true, level: 65, muted: false };
+  await click("YouTube");
+  const video = tabs.at(-1);
+  await click("Audio");
+  await click("Choose game audio");
+  await click("Game · #4");
+  await change("Game volume", "36");
+  await settle();
+  const writesBefore = gameWrites.length;
+  const closes = closedTabs.length;
+  await click("New tab");
+  await change("Web address", "guide.example.org");
+  await click("Open");
+  const guide = tabs.at(-1);
+  guide.player = { found: false };
+  assertActive(guide);
+  assert.equal(
+    document.querySelector('[aria-label="Game volume"]').value,
+    "36",
+  );
+  await change("Volume", "40");
+  await settle();
+  assert.equal(video.player.level, 40);
+  await click("Mute");
+  assert.equal(video.player.muted, true);
+  await click("Unmute");
+  assert.equal(video.player.muted, false);
+  guide.player = { found: true, level: 70, muted: false };
+  await click("Mute");
+  assert.equal(guide.player.muted, true);
+  assert.equal(video.player.muted, true);
+  await click("Unmute");
+  assert.equal(closedTabs.length, closes);
+  await click("Close tab");
+  assertActive(video);
+  assert.equal(closedTabs.length, closes + 1);
+  assert.equal(closedTabs.at(-1), guide.token);
+  assert.equal(
+    document.querySelector('[aria-label="Game volume"]').value,
+    "36",
+  );
+  assert.equal(gameWrites.length, writesBefore);
+  await click("Close tab");
+  assert.equal(closedTabs.at(-1), video.token);
+});
+test("controller focus follows the launcher and tab rows without changing the mode", async () => {
+  function arrow(key, label) {
+    document.activeElement.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    assert.equal(document.activeElement, findButton(label));
+  }
+  await click("Twitch");
+  assert.equal(document.activeElement, findButton("Return to game"));
+  arrow("ArrowDown", "New tab");
+  await click("New tab");
+  assert.equal(document.activeElement, findButton("Stremio"));
+  arrow("ArrowRight", "YouTube");
+  await click("YouTube");
+  arrow("ArrowDown", "New tab");
+  arrow("ArrowDown", "2 · YouTube");
+  arrow("ArrowLeft", "1 · Twitch");
+  await click("1 · Twitch");
+  arrow("ArrowDown", "Page");
+  arrow("ArrowRight", "Audio");
+  arrow("ArrowRight", "Layout");
+  await click("Close tab");
+  await click("Close tab");
+});
+test("a failed new view leaves the current page and its playback intact", async () => {
+  await click("Twitch");
+  const original = tabs.at(-1);
+  const host = store.GamepadUIMainWindowInstance;
+  const previous = host.CreateBrowserView;
+  const closes = closedTabs.length;
+  await click("New tab");
+  host.CreateBrowserView = () => {
+    throw new Error("view creation failed");
+  };
+  try {
+    await click("YouTube");
+    assert.match(document.body.textContent, /could not open/i);
+    assert.equal(closedTabs.length, closes);
+    assert.equal(liveTabs().length, 1);
+    assertActive(original);
+  } finally {
+    host.CreateBrowserView = previous;
+  }
+  await click("Cancel");
+  await click("Close tab");
+});
+test("a late browser connection loads only its own tab and never revives a closed view", async () => {
+  const ready = deferNextBind();
+  await click("Twitch");
+  const slow = tabs.at(-1);
+  await click("New tab");
+  await click("YouTube");
+  const current = tabs.at(-1);
+  await ready();
+  assertActive(current);
+  assert.deepEqual(slow.loads, ["https://www.twitch.tv/"]);
+  assert.deepEqual(current.loads, ["https://www.youtube.com/"]);
+  const closedReady = deferNextBind();
+  await click("New tab");
+  await click("Plex");
+  const closed = tabs.at(-1);
+  await click("Close tab");
+  await closedReady();
+  assert.equal(closed.destroyed, true);
+  assert.deepEqual(closed.loads, []);
+  assertActive(current);
+  await click("Close tab");
+  assertActive(slow);
+  await click("Close tab");
+});
 test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = {};
   await click("Stremio");
   assert.match(document.body.textContent, /BrowserView unavailable/);
   DFL.Router.WindowStore = store;
   await click("Stremio");
+  await click("New tab");
+  await click("Plex");
+  await click("New tab");
+  await click("Twitch");
+  const tokens = liveTabs().map((tab) => tab.token);
+  const count = closedTabs.length;
   await act(async () => root.unmount());
   app.onDismount();
   assert.equal(overlay, null);
+  assert.deepEqual(closedTabs.slice(count).sort(), tokens.sort());
+  assert.equal(liveTabs().length, 0);
   assert.equal(destroyed, views);
   assert.deepEqual(releases, requests);
   window.close();

@@ -30,67 +30,107 @@ def clean(data):
     return dict(bookmarks=list(dict.fromkeys(urls)), corner=corner, size=size)
 
 
-class Plugin:
-    async def _main(self):
-        folder = Path(decky.DECKY_PLUGIN_SETTINGS_DIR)
-        folder.mkdir(parents=True, exist_ok=True)
-        self.lock = asyncio.Lock()
-        self.mix_lock = asyncio.Lock()
-        self.mix_token = None
-        self.originals = {}
-        self.http = self.ws = self.token = None
-        self.serial = 0
-        self.path = folder / "preferences.json"
+class _ViewConnection:
+    """One owned browser target. A slow or broken tab never blocks its siblings."""
 
-    async def _unload(self):
-        async with self.mix_lock:
-            self.mix_token = None
-            await self._restore_game_audio()
-        async with self.lock:
-            await self._disconnect()
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.http = self.ws = None
+        self.serial = 0
+        self.closed = False
 
     async def _disconnect(self):
         if self.http:
             await self.http.close()
-        self.http = self.ws = self.token = None
+        self.http = self.ws = None
 
-    async def bind_view(self, token):
-        if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
-            return False
-        async with self.mix_lock:
-            if token != self.mix_token:
-                await self._restore_game_audio()
-                self.mix_token = token
+    async def close(self):
+        self.closed = True
         async with self.lock:
             await self._disconnect()
+
+    async def bind(self, token):
+        async with self.lock:
+            if self.closed:
+                return False
+            if self.ws is not None:
+                return True
             try:
                 # Decky ships aiohttp. Keep ordinary browsing usable without it.
                 import aiohttp
                 self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1))
                 for _ in range(12):
+                    if self.closed:
+                        break
                     async with self.http.get(f"http://{_CEF}/json", allow_redirects=False) as response:
                         target = owned_target(await response.json(content_type=None), token)
                     if target:
                         self.ws = await asyncio.wait_for(self.http.ws_connect(
                             f"ws://{_CEF}/devtools/page/" + target), 1)
-                        self.token = token
-                        return True
+                        return not self.closed
                     await asyncio.sleep(.075)
             except Exception:
                 pass
             await self._disconnect()
             return False
 
+    async def request(self, method, params):
+        async with self.lock:
+            if self.closed or not self.ws:
+                return None
+            try:
+                self.serial += 1
+                await self.ws.send_json(dict(id=self.serial, method=method, params=params))
+                for _ in range(16):
+                    response = await asyncio.wait_for(self.ws.receive_json(), 1)
+                    if response.get("id") == self.serial:
+                        return response.get("result")
+            except Exception:
+                await self._disconnect()
+            return None
+
+
+class Plugin:
+    async def _main(self):
+        folder = Path(decky.DECKY_PLUGIN_SETTINGS_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        self.mix_lock = asyncio.Lock()
+        self.views = {}
+        self.unloading = False
+        self.originals = {}
+        self.path = folder / "preferences.json"
+
+    async def _unload(self):
+        async with self.mix_lock:
+            self.unloading = True
+            views, self.views = self.views, {}
+            await self._restore_game_audio()
+        await asyncio.gather(*(view.close() for view in views.values()))
+
+    async def bind_view(self, token):
+        if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
+            return False
+        async with self.mix_lock:
+            if self.unloading:
+                return False
+            view = self.views.get(token)
+            if view is None:
+                if len(self.views) >= 4:
+                    return False
+                self.views[token] = view = _ViewConnection()
+        return await view.bind(token)
+
     async def release_view(self, token, closing=True):
+        if not isinstance(token, str):
+            return False
         restored = True
         async with self.mix_lock:
-            if closing and token == self.mix_token:
-                self.mix_token = None
+            # A debugger timeout still leaves a live browser tab and mixer.
+            view = self.views.pop(token, None) if closing else self.views.get(token)
+            if view and not self.views:
                 restored = await self._restore_game_audio()
-        async with self.lock:
-            if self.token == token:
-                await self._disconnect()
-
+        if view:
+            await view.close()
         return restored
 
     async def _restore_game_audio(self):
@@ -126,7 +166,7 @@ class Plugin:
             return {"error": "invalid"}
         async with self.mix_lock:
             try:
-                if key is not None and (not self.mix_token or token != self.mix_token):
+                if key is not None and (not isinstance(token, str) or token not in self.views):
                     return {"error": "gone"}
                 streams = game_streams(json.loads(await pactl("-f", "json", "list", "sink-inputs")))
                 if key is None:
@@ -159,19 +199,8 @@ class Plugin:
         return {"found": True, "level": data["level"], "muted": data.get("muted") is True}
 
     async def _request(self, token, method, params):
-        async with self.lock:
-            if not self.ws or self.token != token:
-                return None
-            try:
-                self.serial += 1
-                await self.ws.send_json(dict(id=self.serial, method=method, params=params))
-                for _ in range(16):
-                    response = await asyncio.wait_for(self.ws.receive_json(), 1)
-                    if response.get("id") == self.serial:
-                        return response.get("result")
-            except Exception:
-                await self._disconnect()
-            return None
+        view = self.views.get(token) if isinstance(token, str) else None
+        return await view.request(method, params) if view else None
 
     async def read_preferences(self):
         try:

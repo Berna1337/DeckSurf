@@ -6,7 +6,11 @@ type Preferences = { bookmarks: string[]; corner: number; size: number };
 type Mode = "closed" | "pip" | "fullscreen";
 type Stream = { key: string; name: string; level: number; muted: boolean };
 type MixResult = { streams?: Stream[]; ok?: boolean; error?: string };
+const tabLimit = 4;
+const sections = ["Page", "Audio", "Layout"] as const;
 type State = Preferences & {
+  section: (typeof sections)[number];
+  launcher?: "new" | "replace";
   mode: Mode;
   pipZoom: number;
   fullZoom: number;
@@ -46,6 +50,15 @@ type View = {
   GetBrowser(): Browser;
   LoadURL(url: string): void;
   Destroy(): void;
+};
+type Tab = {
+  token: string;
+  view: View;
+  address: string;
+  binding: boolean;
+  connected: boolean;
+  pipZoom: number;
+  fullZoom: number;
 };
 type Composition = {
   AddMinimumCompositionStateRequest(level: number, owner: string): void;
@@ -193,6 +206,7 @@ function rectangle(
 class Session {
   state: State = {
     mode: "closed",
+    section: "Page",
     pipZoom: 0,
     fullZoom: 100,
     zoomStatus: "Connecting",
@@ -207,12 +221,29 @@ class Session {
     corner: 0,
     size: 32,
   };
-  private view?: View;
-  private token = "";
+  private tabs: Tab[] = [];
+  private current?: Tab;
+  private get view() {
+    return this.current?.view;
+  }
+  private get token() {
+    return this.current?.token ?? "";
+  }
+  get pages() {
+    return this.tabs.map((tab) => {
+      const host = new URL(tab.address).hostname;
+      return {
+        id: tab.token,
+        name: host.replace(/^www\./, ""),
+        label:
+          sites.find(([, url]) => new URL(url).hostname === host)?.[0] ??
+          host.replace(/^www\./, ""),
+        selected: tab === this.current,
+      };
+    });
+  }
   private audioSeq = 0;
   private audioTimer?: number;
-  private connected = false;
-  private binding = false;
   private scaleKey = "";
   private sequence = 0;
   private sizeTimer?: number;
@@ -236,7 +267,7 @@ class Session {
     this.applyScale();
   }
   private applyScale() {
-    if (!this.connected || !this.view) return;
+    if (!this.current?.connected) return;
     const [, , width, height] = rectangle(
       this.state,
       area(this.host, this.panelOpen),
@@ -258,13 +289,8 @@ class Session {
         this.update({ zoomStatus: ok ? "Ready" : "Unavailable" });
     }, 65);
   }
-  private async bind(view: View) {
-    this.binding = true;
-    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
-    const token = Array.from(bytes, (b) =>
-      b.toString(16).padStart(2, "0"),
-    ).join("");
-    this.token = token;
+  private async bind(tab: Tab) {
+    const { view, token } = tab;
     let timer: number | undefined;
     let ok = false;
     try {
@@ -279,32 +305,39 @@ class Session {
     } finally {
       window.clearTimeout(timer);
     }
-    if (this.token !== token || view !== this.view) return;
-    this.binding = false;
-    this.connected = ok;
+    if (!this.tabs.includes(tab)) return;
+    tab.binding = false;
+    tab.connected = ok;
     if (!ok) {
       void this.api.call("release_view", token, false).catch(() => {});
-      this.update({ zoomStatus: "Unavailable" });
+      if (this.current === tab) this.update({ zoomStatus: "Unavailable" });
     }
     try {
-      view.LoadURL(this.state.address);
-      this.refresh();
+      // A quick switch can happen while the DevTools connection is pending.
+      view.LoadURL(tab.address);
+      if (this.current === tab && !this.state.hidden) this.refresh();
+      else this.park(tab);
     } catch {
-      this.close("Steam could not load this page.");
+      this.closeTab(tab, "Steam could not load this page.");
     }
   }
+  private park(tab: Tab) {
+    const browser = tab.view.GetBrowser();
+    browser.SetVisible(false);
+    try {
+      browser.SetFocus?.(false);
+      browser.SetAcceptsInput?.(false);
+      browser.SetIgnoreInputEvents?.(true);
+      browser.SetIgnoreMouseEvents?.(true);
+    } catch {}
+  }
   toggleHidden() {
-    if (!this.view) return;
+    if (!this.current) return;
     const hidden = !this.state.hidden;
     this.cancelRetries();
     if (hidden) {
       try {
-        const b = this.view.GetBrowser();
-        b.SetVisible(false);
-        try {
-          b.SetFocus?.(false);
-          b.SetAcceptsInput?.(false);
-        } catch {}
+        this.park(this.current);
       } catch {
         this.update({ notice: "Steam could not hide the video." });
         return;
@@ -335,33 +368,23 @@ class Session {
     return !!this.lease;
   }
   get diagnostic() {
-    const space = area(this.host, this.panelOpen);
-    const [x, y, w, h] = rectangle(this.state, space);
-    return (
-      (this.lease
-        ? "Native"
-        : this.hasFallback
-          ? "Fallback"
-          : "No overlay API") +
-      " · " +
-      space.w +
-      "×" +
-      space.h +
-      " · " +
-      w +
-      "×" +
-      h +
-      " @ " +
-      x +
-      "," +
-      y
-    );
+    return this.lease
+      ? "Native"
+      : this.hasFallback
+        ? "Fallback"
+        : this.state.hidden
+          ? "Hidden"
+          : "No overlay API";
   }
   panel(open: boolean) {
     this.panelOpen = open;
     if (open && this.state.game && this.mixTimer === undefined)
       void this.mixer(false);
-    if (open && this.connected && this.audioTimer === undefined)
+    if (
+      open &&
+      this.tabs.some((t) => t.connected) &&
+      this.audioTimer === undefined
+    )
       void this.audio();
     this.refresh();
   }
@@ -465,7 +488,8 @@ class Session {
         /* Older clients expose only some input methods. */
       }
     } catch {
-      this.close("Steam could not position the browser.");
+      if (this.current)
+        this.closeTab(this.current, "Steam could not position the browser.");
     }
   };
   private monitor() {
@@ -479,6 +503,52 @@ class Session {
       }
     }, 350);
   }
+  private clearLayout() {
+    this.cancelRetries();
+    this.sequence++;
+    window.clearTimeout(this.sizeTimer);
+    this.scaleKey = "";
+    this.lastRect = "";
+  }
+  private activate(tab: Tab, notice = "", hidden = false) {
+    this.clearLayout();
+    this.current = tab;
+    if (!hidden) this.acquire();
+    this.update({
+      mode: this.state.mode === "closed" ? "pip" : this.state.mode,
+      address: tab.address,
+      hidden,
+      launcher: undefined,
+      notice,
+      pipZoom: tab.pipZoom,
+      fullZoom: tab.fullZoom,
+      zoomStatus: tab.binding
+        ? "Connecting"
+        : tab.connected
+          ? "Applying"
+          : "Unavailable",
+    });
+    this.refresh();
+    if (this.current) this.monitor();
+  }
+  private parkCurrent() {
+    const tab = this.current;
+    if (!tab) return;
+    tab.pipZoom = this.state.pipZoom;
+    tab.fullZoom = this.state.fullZoom;
+    this.park(tab);
+  }
+  select(token: string) {
+    const next = this.tabs.find((tab) => tab.token === token);
+    if (!next || next === this.current) return;
+    try {
+      this.parkCurrent();
+    } catch {
+      this.update({ notice: "Steam could not switch tabs." });
+      return;
+    }
+    this.activate(next);
+  }
   open(raw: string) {
     let url: string;
     try {
@@ -489,35 +559,63 @@ class Session {
       });
       return;
     }
-    try {
-      const host = DFL.Router?.WindowStore?.GamepadUIMainWindowInstance;
-      if (!host?.CreateBrowserView)
-        return this.update({
-          notice: "Steam BrowserView unavailable on this build.",
-        });
-      if (this.host && this.host !== host) this.close();
-      this.host = host;
-      this.acquire();
-      const fresh = !this.view;
-      this.view ??= host.CreateBrowserView("decksurf-main");
-      this.audioSeq++;
-      window.clearTimeout(this.audioTimer);
-      this.audioTimer = undefined;
-      this.update({
-        mode: fresh ? "pip" : this.state.mode,
-        address: url,
-        notice: "",
-        volume: 100,
-        muted: false,
-        hidden: false,
+    const host = DFL.Router?.WindowStore?.GamepadUIMainWindowInstance;
+    if (!host?.CreateBrowserView)
+      return this.update({
+        notice: "Steam BrowserView unavailable on this build.",
       });
-      if (fresh) void this.bind(this.view);
-      else if (!this.binding) this.view.LoadURL(url);
-      this.refresh();
-      if (this.view) this.monitor();
-    } catch {
-      this.close("Steam could not open this page.");
+    if (this.host && this.host !== host) this.closeAll();
+    if (this.current && this.state.launcher !== "new") {
+      const tab = this.current;
+      try {
+        if (!tab.binding) tab.view.LoadURL(url);
+        tab.address = url;
+        this.acquire();
+        this.update({
+          address: url,
+          launcher: undefined,
+          hidden: false,
+          notice: "",
+        });
+        this.refresh();
+      } catch {
+        this.update({ notice: "Steam could not open this page." });
+      }
+      return;
     }
+    if (this.tabs.length >= tabLimit)
+      return this.update({
+        notice: "Four tabs are open. Close a tab to add another.",
+      });
+    let view: View | undefined;
+    let tab: Tab;
+    try {
+      const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+      const token = Array.from(bytes, (b) =>
+        b.toString(16).padStart(2, "0"),
+      ).join("");
+      view = host.CreateBrowserView("decksurf-" + token);
+      tab = {
+        token,
+        view,
+        address: url,
+        binding: true,
+        connected: false,
+        pipZoom: 0,
+        fullZoom: 100,
+      };
+      this.parkCurrent();
+    } catch {
+      try {
+        view?.Destroy();
+      } catch {}
+      this.refresh();
+      return this.update({ notice: "Steam could not open another tab." });
+    }
+    this.host = host;
+    this.tabs.push(tab);
+    this.activate(tab);
+    if (this.tabs.includes(tab)) void this.bind(tab);
   }
   navigate(key: "GoBack" | "GoForward" | "Reload") {
     const b = this.view?.GetBrowser();
@@ -592,8 +690,9 @@ class Session {
     this.update({ volume: level });
     window.clearTimeout(this.audioTimer);
     this.audioSeq++;
+    const targets = this.tabs.slice();
     this.audioTimer = window.setTimeout(
-      () => void this.audio(level, level === 0),
+      () => void this.audio(level, level === 0, targets),
       100,
     );
   }
@@ -602,61 +701,120 @@ class Session {
     const level = this.audioTimer !== undefined ? this.state.volume : null;
     void this.audio(!muted && this.state.volume === 0 ? 50 : level, muted);
   }
-  async audio(level: number | null = null, mute: boolean | null = null) {
+  async audio(
+    level: number | null = null,
+    mute: boolean | null = null,
+    targets = this.tabs.slice(),
+  ) {
     window.clearTimeout(this.audioTimer);
     this.audioTimer = undefined;
     const seq = ++this.audioSeq;
-    const token = this.token;
-    let report: AudioReport | null = null;
-    if (this.connected) {
-      try {
-        report = await this.api.call("player_audio", token, level, mute);
-      } catch {}
-    }
-    if (this.audioSeq !== seq || this.token !== token) return;
     const reading = level === null && mute === null;
-    if (!report) {
-      if (reading) return;
-      const b = this.view?.GetBrowser();
-      const run = b?.ExecuteJavascript ?? b?.RunJavascript;
-      if (run) {
+    // Keep controls useful while reading a guide over a background video.
+    const reports = await Promise.all(
+      targets.map(async (tab) => {
+        if (!this.tabs.includes(tab)) return null;
+        let report: AudioReport | null = null;
+        if (tab.connected) {
+          try {
+            report = await this.api.call(
+              "player_audio",
+              tab.token,
+              level,
+              mute,
+            );
+          } catch {}
+        }
+        if (seq !== this.audioSeq || !this.tabs.includes(tab)) return null;
+        if (report || reading) return report;
         try {
-          const setLevel =
-            level === null ? "" : "m.volume=" + level / 100 + ";";
-          run.call(
-            b,
-            'document.querySelectorAll("video,audio").forEach(m=>{if(!m.paused){' +
-              setLevel +
-              "m.muted=" +
-              Boolean(mute) +
-              "}})",
-          );
-          this.update({
-            muted: Boolean(mute),
-            volume: level ?? this.state.volume,
-            notice:
-              "Player state unavailable. Use the site controls if needed.",
-          });
-          return;
+          const b = tab.view.GetBrowser();
+          const run = b.ExecuteJavascript ?? b.RunJavascript;
+          if (run) {
+            const setLevel =
+              level === null ? "" : "m.volume=" + level / 100 + ";";
+            run.call(
+              b,
+              'document.querySelectorAll("video,audio").forEach(m=>{if(!m.paused){' +
+                setLevel +
+                "m.muted=" +
+                Boolean(mute) +
+                "}})",
+            );
+            return "fallback" as const;
+          }
         } catch {}
-      }
-      this.update({ notice: "Use the player’s own audio controls." });
-      return;
+        return null;
+      }),
+    );
+    if (seq !== this.audioSeq || !this.current) return;
+    const report = reports.find(
+      (r): r is Extract<AudioReport, { found: true }> =>
+        !!r && r !== "fallback" && r.found,
+    );
+    if (report) {
+      this.update({
+        volume: report.level,
+        muted: report.muted || report.level === 0,
+        ...(reading ? {} : { notice: "" }),
+      });
+    } else if (!reading) {
+      if (reports.includes("fallback"))
+        this.update({
+          muted: Boolean(mute),
+          volume: level ?? this.state.volume,
+          notice: "Player state unavailable. Use the site controls if needed.",
+        });
+      else
+        this.update({
+          notice: reports.some(Boolean)
+            ? "Start playback before adjusting the audio."
+            : "Use the player’s own audio controls.",
+        });
     }
-    if (!report.found) {
-      if (!reading)
-        this.update({ notice: "Start playback before adjusting the audio." });
-      return;
-    }
-    this.update({
-      volume: report.level,
-      muted: report.muted || report.level === 0,
-      ...(reading ? {} : { notice: "" }),
-    });
   }
-  close(notice = "") {
+  close() {
+    if (this.current) this.closeTab(this.current);
+  }
+  closeAll() {
+    // Drop inactive views first so teardown never flashes a background tab.
+    for (const tab of [...this.tabs])
+      if (tab !== this.current) this.closeTab(tab);
+    this.close();
+  }
+  private closeTab(tab: Tab, notice = "") {
+    const index = this.tabs.indexOf(tab);
+    if (index < 0) return;
+    this.tabs.splice(index, 1);
+    void this.api
+      .call("release_view", tab.token, true)
+      .catch(() => false)
+      .then((ok) => {
+        if (ok === false && !this.current && !this.state.notice)
+          this.update({
+            notice: "Could not restore game volume. Check the SteamOS mixer.",
+          });
+      });
+    try {
+      tab.view.Destroy();
+    } catch {
+      notice = "Steam could not close the view. Restart Steam.";
+    }
+    if (tab !== this.current) {
+      this.update({ notice });
+      return;
+    }
+    if (this.tabs.length) {
+      this.activate(
+        this.tabs[Math.min(index, this.tabs.length - 1)],
+        notice,
+        this.state.hidden,
+      );
+      return;
+    }
+    this.current = undefined;
+    this.clearLayout();
     this.dismissMixer();
-    this.cancelRetries();
     this.audioSeq++;
     window.clearTimeout(this.audioTimer);
     this.audioTimer = undefined;
@@ -664,34 +822,14 @@ class Session {
     this.watch = undefined;
     this.release();
     this.layer = notification;
-    window.clearTimeout(this.sizeTimer);
-    if (this.token)
-      void this.api
-        .call("release_view", this.token, true)
-        .catch(() => false)
-        .then((ok) => {
-          if (ok === false && !this.token && !this.state.notice)
-            this.update({
-              notice: "Could not restore game volume. Check the SteamOS mixer.",
-            });
-        });
-    this.token = "";
-    this.connected = false;
-    this.binding = false;
-    this.scaleKey = "";
     this.host = undefined;
-    this.lastRect = "";
-    const old = this.view;
-    this.view = undefined;
-    try {
-      old?.Destroy();
-    } catch {
-      notice = "Steam could not close the view. Restart Steam.";
-    }
     this.update({
       mode: "closed",
+      section: "Page",
+      launcher: undefined,
       hidden: false,
       muted: false,
+      volume: 100,
       address: "",
       notice,
       zoomStatus: "Connecting",
@@ -755,18 +893,50 @@ function Panel({
   const [draft, setDraft] = R.useState("");
   const Group = (native && DFL.Focusable) || "div";
   const active = state.mode !== "closed";
-  const button = (label: string, action: () => void, primary = false) => {
+  const pages = s.pages;
+  const number = pages.findIndex((p) => p.selected) + 1;
+  const launching = !active || !!state.launcher;
+  const banner = R.useRef<HTMLDivElement>(null);
+  const wasLaunching = R.useRef(launching);
+  // Opening the launcher replaces the focused row. Keep the next D-pad press
+  // inside the panel and away from Close tab when returning to a live page.
+  R.useLayoutEffect(() => {
+    if (wasLaunching.current === launching) return;
+    wasLaunching.current = launching;
+    const root = banner.current?.parentElement;
+    if (!root) return;
+    const doc = root.ownerDocument;
+    if (doc.activeElement !== doc.body && !root.contains(doc.activeElement))
+      return;
+    const buttons = Array.from(
+      root.querySelectorAll<HTMLElement>("button,[role=button]"),
+    );
+    const target = launching ? "Stremio" : "Return to game";
+    buttons.find((b) => b.textContent?.trim() === target)?.focus();
+  }, [launching]);
+  const button = (
+    label: string,
+    action: () => void,
+    primary = false,
+    compact = false,
+  ) => {
     const DeckButton = native && DFL.DialogButton;
+    const common: React.CSSProperties = {
+      width: "100%",
+      minWidth: 0,
+      minHeight: compact ? 34 : 38,
+      padding: "6px 4px",
+      overflow: "hidden",
+      whiteSpace: "nowrap",
+      textOverflow: "ellipsis",
+      fontSize: compact ? 13 : 14,
+      lineHeight: "20px",
+      ...(primary
+        ? { boxShadow: "inset 0 -3px #66eed0", fontWeight: 700 }
+        : {}),
+    };
     return DeckButton ? (
-      <DeckButton
-        style={{
-          width: "100%",
-          minWidth: 0,
-          overflowWrap: "anywhere",
-          padding: "7px 4px",
-        }}
-        onClick={action}
-      >
+      <DeckButton style={common} onClick={action}>
         {label}
       </DeckButton>
     ) : (
@@ -776,11 +946,9 @@ function Panel({
           fontWeight: 600,
           background: primary ? "#66eed0" : "#233b50",
           color: primary ? "#052b35" : "white",
-          minHeight: 38,
           border: 0,
           borderRadius: 6,
-          padding: "8px 10px",
-          overflowWrap: "anywhere",
+          ...common,
         }}
         onClick={action}
       >
@@ -795,7 +963,9 @@ function Panel({
   };
   function bookmark() {
     try {
-      const url = address(draft || state.address);
+      const url = address(
+        draft || (state.launcher === "replace" ? state.address : ""),
+      );
       if (state.bookmarks.includes(url))
         return s.update({ notice: "Already saved." });
       if (state.bookmarks.length >= 24)
@@ -806,6 +976,23 @@ function Panel({
       s.update({ notice: "Enter a valid HTTPS address to bookmark." });
     }
   }
+  function launch(mode: "new" | "replace") {
+    setDraft("");
+    s.update({ launcher: mode, notice: "" });
+  }
+  const header =
+    state.launcher === "new"
+      ? "New tab"
+      : state.launcher === "replace"
+        ? "Replace tab " + number
+        : active
+          ? pages[number - 1]?.name
+          : "Where to?";
+  const modeName = state.hidden
+    ? "Hidden"
+    : state.mode === "pip"
+      ? "PiP"
+      : "Fullscreen";
   return (
     <Group
       flow-children="vertical"
@@ -819,31 +1006,114 @@ function Panel({
       }}
     >
       <div
+        ref={banner}
         style={{
           background: "linear-gradient(120deg,#0d4253,#102538)",
-          padding: 14,
+          padding: "10px 12px",
           borderRadius: 9,
+          minWidth: 0,
         }}
       >
-        <strong style={{ color: "#70efd5", letterSpacing: 2, fontSize: 11 }}>
-          DECKSURF　/　{state.hidden ? "HIDDEN" : state.mode.toUpperCase()}
-        </strong>
-        <div style={{ marginTop: 5, fontSize: 19, fontWeight: 600 }}>
-          {active ? new URL(state.address).hostname : "Where to?"}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 4,
+          }}
+        >
+          <strong
+            style={{ color: "#70efd5", letterSpacing: 1.6, fontSize: 11 }}
+          >
+            DECKSURF
+          </strong>
+          <small>
+            {active
+              ? pages.length > 1
+                ? modeName + "  ·  Tab " + number + " of " + pages.length
+                : modeName
+              : "Gaming Mode"}
+          </small>
         </div>
-        <small>
-          {active ? "Launch address · one live tab" : "Gaming Mode browser"}
-        </small>
-        {active && (
-          <div>
-            <small>{s.diagnostic} · alpha 12</small>
-          </div>
-        )}
+        <div
+          style={{
+            marginTop: 4,
+            fontSize: 18,
+            fontWeight: 600,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {header}
+        </div>
       </div>
-      {active && (
+      {state.notice && (
+        <div role="status" style={{ color: "#ffdc99" }}>
+          {state.notice}
+        </div>
+      )}
+      {launching ? (
+        <>
+          {active && (
+            <>
+              {button("Cancel", () => {
+                setDraft("");
+                s.update({ launcher: undefined, notice: "" });
+              })}
+              <small>
+                {state.launcher === "new"
+                  ? "Your current page stays open."
+                  : "This will replace " + pages[number - 1]?.name + "."}
+              </small>
+            </>
+          )}
+          <strong>Quick launch</strong>
+          {[0, 2].map((start) => (
+            <Group key={start} flow-children="horizontal" style={pair}>
+              {sites.slice(start, start + 2).map(([label, url]) => (
+                <R.Fragment key={label}>
+                  {button(label, () => s.open(url), label === "Stremio")}
+                </R.Fragment>
+              ))}
+            </Group>
+          ))}
+          <input
+            aria-label="Web address"
+            style={{ padding: 10, borderRadius: 6, minWidth: 0 }}
+            placeholder="example.com"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") s.open(draft);
+            }}
+          />
+          <small>Steam + X opens the keyboard.</small>
+          <Group flow-children="horizontal" style={pair}>
+            {button("Open", () => s.open(draft))}
+            {button("Bookmark", bookmark)}
+          </Group>
+          <small>Bookmarks stay on this Deck. Avoid private links.</small>
+          {state.bookmarks.map((url) => (
+            <Group
+              flow-children="horizontal"
+              key={url}
+              style={{ ...pair, gridTemplateColumns: "minmax(0,1fr) auto" }}
+            >
+              {button(url.slice(8), () => s.open(url))}
+              {button("Remove", () =>
+                s.save({ bookmarks: state.bookmarks.filter((u) => u !== url) }),
+              )}
+            </Group>
+          ))}
+        </>
+      ) : (
         <>
           <Group flow-children="horizontal" style={pair}>
-            {button("Close tab", () => s.close())}
+            {button("Close tab", () => {
+              setDraft("");
+              s.close();
+            })}
             {button(state.hidden ? "Show video" : "Hide video", () =>
               s.toggleHidden(),
             )}
@@ -852,199 +1122,254 @@ function Panel({
             {button(state.muted ? "Unmute" : "Mute", () => s.toggleMute())}
             {button(
               "Return to game",
-              () => {
-                if (!state.hidden) s.switchMode("pip");
-                DFL.Navigation?.CloseSideMenus?.();
-              },
+              () => DFL.Navigation?.CloseSideMenus?.(),
               true,
             )}
           </Group>
-          <label>
-            Browser volume · {state.volume}%
-            <input
-              aria-label="Volume"
-              style={{ width: "100%" }}
-              type="range"
-              min="0"
-              max="100"
-              value={state.volume}
-              onChange={(e) => s.volume(+e.target.value)}
-            />
-          </label>
-          <Group flow-children="horizontal" style={pair}>
-            {button("Browser −", () => s.volume(state.volume - 10))}
-            {button("Browser +", () => s.volume(state.volume + 10))}
-          </Group>
-          {state.streams ? (
-            <>
-              <strong>Choose your game’s audio</strong>
-              {state.streams.map((stream) => (
-                <R.Fragment key={stream.key}>
-                  {button(stream.name, () =>
-                    s.update({ game: stream, streams: null, mixStatus: "" }),
-                  )}
-                </R.Fragment>
-              ))}
-              <Group flow-children="horizontal" style={pair}>
-                {button("Refresh audio", () => void s.mixer())}
-                {button("Cancel", () =>
-                  s.update({ streams: null, mixStatus: "" }),
+          {(!state.hidden || pages.length < tabLimit) && (
+            <Group
+              flow-children="horizontal"
+              style={
+                !state.hidden && pages.length < tabLimit
+                  ? pair
+                  : { display: "grid" }
+              }
+            >
+              {!state.hidden &&
+                button(
+                  state.mode === "pip" ? "Fullscreen" : "Back to PiP",
+                  () =>
+                    s.switchMode(state.mode === "pip" ? "fullscreen" : "pip"),
+                  false,
+                  true,
                 )}
-              </Group>
+              {pages.length < tabLimit &&
+                button("New tab", () => launch("new"))}
+            </Group>
+          )}
+          {state.mode === "fullscreen" && !state.hidden && (
+            <small>Return to game keeps fullscreen on.</small>
+          )}
+          {pages.length > 1 && (
+            <>
+              <small style={{ color: "#a9c5d5" }}>
+                {pages.length === tabLimit
+                  ? "Tabs · close one to add another"
+                  : "Switch tab"}
+              </small>
+              {[0, 2]
+                .filter((start) => start < pages.length)
+                .map((start) => (
+                  <Group key={start} flow-children="horizontal" style={pair}>
+                    {pages.slice(start, start + 2).map((page, n) => (
+                      <R.Fragment key={page.id}>
+                        {button(
+                          start + n + 1 + " · " + page.label,
+                          () => s.select(page.id),
+                          page.selected,
+                          true,
+                        )}
+                      </R.Fragment>
+                    ))}
+                  </Group>
+                ))}
             </>
-          ) : state.game ? (
+          )}
+          {state.hidden && <small>Show video to return to the page.</small>}
+          <Group
+            flow-children="horizontal"
+            style={{
+              ...pair,
+              gridTemplateColumns: "repeat(3,minmax(0,1fr))",
+              marginTop: 5,
+            }}
+          >
+            {sections.map((section) => (
+              <R.Fragment key={section}>
+                {button(
+                  section,
+                  () => s.update({ section, notice: "" }),
+                  state.section === section,
+                  true,
+                )}
+              </R.Fragment>
+            ))}
+          </Group>
+          {state.section === "Page" && (
+            <>
+              <Group flow-children="horizontal" style={pair}>
+                {button("Back", () => s.navigate("GoBack"))}
+                {button("Forward", () => s.navigate("GoForward"))}
+              </Group>
+              <Group flow-children="horizontal" style={pair}>
+                {button("Reload", () => s.navigate("Reload"))}
+                {button("Open here", () => launch("replace"))}
+              </Group>
+              {!state.hidden && (
+                <>
+                  <strong>
+                    {state.zoomStatus === "Unavailable"
+                      ? "Zoom unavailable on this tab"
+                      : state.zoomStatus === "Connecting"
+                        ? "Connecting zoom…"
+                        : "Page zoom · " +
+                          s.zoom +
+                          "%" +
+                          (state.zoomStatus === "Applying" ? " …" : "")}
+                  </strong>
+                  {state.zoomStatus !== "Unavailable" && (
+                    <>
+                      <Group flow-children="horizontal" style={pair}>
+                        {button("Zoom −", () => s.setZoom(s.zoom - 10))}
+                        {button("Zoom +", () => s.setZoom(s.zoom + 10))}
+                      </Group>
+                      <Group flow-children="horizontal" style={pair}>
+                        {button("100%", () => s.setZoom(100))}
+                        {button(state.mode === "pip" ? "Auto fit" : "75%", () =>
+                          s.setZoom(state.mode === "pip" ? 0 : 75),
+                        )}
+                      </Group>
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {state.section === "Audio" && (
             <>
               <label>
-                Game volume · {state.game.level}%{" "}
-                {state.game.muted ? "(muted)" : ""}
+                Browser volume · {state.volume}%
                 <input
-                  aria-label="Game volume"
-                  style={{ width: "100%" }}
+                  aria-label="Volume"
+                  style={{
+                    width: "100%",
+                    margin: "6px 0",
+                    accentColor: "#66eed0",
+                  }}
                   type="range"
                   min="0"
                   max="100"
-                  value={Math.min(100, state.game.level)}
-                  onChange={(e) => s.gameVolume(+e.target.value)}
+                  value={state.volume}
+                  onChange={(e) => s.volume(+e.target.value)}
                 />
               </label>
               <Group flow-children="horizontal" style={pair}>
-                {button("Game −", () => s.gameVolume(state.game!.level - 10))}
-                {button("Game +", () => s.gameVolume(state.game!.level + 10))}
+                {button("Browser −", () => s.volume(state.volume - 10))}
+                {button("Browser +", () => s.volume(state.volume + 10))}
               </Group>
-              {button("Change game · " + state.game.name, () => void s.mixer())}
-              <small>
-                Closing the tab restores game volume. Hiding video keeps this
-                mix.
-              </small>
-            </>
-          ) : (
-            button("Choose game audio", () => void s.mixer())
-          )}
-          {state.mixStatus && <small role="status">{state.mixStatus}</small>}
-          {state.hidden && (
-            <small>
-              Tab hidden. Show video to resume viewing without reloading.
-            </small>
-          )}
-        </>
-      )}
-      {state.notice && (
-        <div role="status" style={{ color: "#ffdc99" }}>
-          {state.notice}
-        </div>
-      )}
-      {active && !state.hidden && (
-        <>
-          {button(
-            state.mode === "pip" ? "Expand to fullscreen" : "Back to PiP",
-            () => s.switchMode(state.mode === "pip" ? "fullscreen" : "pip"),
-          )}
-          <small>
-            {state.mode === "pip"
-              ? "Touch the page here. Close the menu to play."
-              : "Close the menu for the full display. Reopen DeckSurf to return to PiP."}
-          </small>
-          <strong>
-            {state.zoomStatus === "Unavailable"
-              ? "Zoom unavailable on this tab"
-              : state.zoomStatus === "Connecting"
-                ? "Connecting zoom…"
-                : "Page zoom · " +
-                  s.zoom +
-                  "%" +
-                  (state.zoomStatus === "Applying" ? " …" : "")}
-          </strong>
-          {state.zoomStatus !== "Unavailable" && (
-            <>
-              <Group flow-children="horizontal" style={pair}>
-                {button("Zoom −", () => s.setZoom(s.zoom - 10))}
-                {button("Zoom +", () => s.setZoom(s.zoom + 10))}
-              </Group>
-              <Group flow-children="horizontal" style={pair}>
-                {button("100%", () => s.setZoom(100))}
-                {button(state.mode === "pip" ? "Auto fit" : "75%", () =>
-                  s.setZoom(state.mode === "pip" ? 0 : 75),
-                )}
-              </Group>
-            </>
-          )}
-          {state.mode === "pip" &&
-            [0, 2].map((start) => (
-              <Group key={start} flow-children="horizontal" style={pair}>
-                {[start, start + 1].map((c) => (
-                  <R.Fragment key={c}>
-                    {button((state.corner === c ? "✓ " : "") + corners[c], () =>
-                      s.save({ corner: c }),
+              {state.streams ? (
+                <>
+                  <strong>Choose your game’s audio</strong>
+                  {state.streams.map((stream) => (
+                    <R.Fragment key={stream.key}>
+                      {button(stream.name, () =>
+                        s.update({
+                          game: stream,
+                          streams: null,
+                          mixStatus: "",
+                        }),
+                      )}
+                    </R.Fragment>
+                  ))}
+                  <Group flow-children="horizontal" style={pair}>
+                    {button("Refresh audio", () => void s.mixer())}
+                    {button("Cancel", () =>
+                      s.update({ streams: null, mixStatus: "" }),
                     )}
-                  </R.Fragment>
-                ))}
-              </Group>
-            ))}
-          <Group flow-children="horizontal" style={pair}>
-            {button("Back", () => s.navigate("GoBack"))}
-            {button("Forward", () => s.navigate("GoForward"))}
-          </Group>
-          {button("Reload", () => s.navigate("Reload"))}
-          {state.mode === "pip" && (
+                  </Group>
+                </>
+              ) : state.game ? (
+                <>
+                  <label>
+                    Game volume · {state.game.level}%{" "}
+                    {state.game.muted ? "(muted)" : ""}
+                    <input
+                      aria-label="Game volume"
+                      style={{
+                        width: "100%",
+                        margin: "6px 0",
+                        accentColor: "#66eed0",
+                      }}
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={Math.min(100, state.game.level)}
+                      onChange={(e) => s.gameVolume(+e.target.value)}
+                    />
+                  </label>
+                  <Group flow-children="horizontal" style={pair}>
+                    {button("Game −", () =>
+                      s.gameVolume(state.game!.level - 10),
+                    )}
+                    {button("Game +", () =>
+                      s.gameVolume(state.game!.level + 10),
+                    )}
+                  </Group>
+                  {button(
+                    "Change game · " + state.game.name,
+                    () => void s.mixer(),
+                  )}
+                  <small>Closing the last tab restores game volume.</small>
+                </>
+              ) : (
+                button("Choose game audio", () => void s.mixer())
+              )}
+              {state.mixStatus && (
+                <small role="status">{state.mixStatus}</small>
+              )}
+
+              {pages.length > 1 && (
+                <small>
+                  Browser volume and mute apply to players across all tabs.
+                </small>
+              )}
+            </>
+          )}
+          {state.section === "Layout" && (
             <>
-              <label>
-                Width · {state.size}%
-                <input
-                  aria-label="Width"
-                  style={{ width: "100%" }}
-                  type="range"
-                  min="20"
-                  max="45"
-                  value={state.size}
-                  onChange={(e) => s.save({ size: +e.target.value })}
-                />
-              </label>
+              {state.mode === "fullscreen" && (
+                <small>Choose Back to PiP to adjust size and position.</small>
+              )}
+              {state.mode === "pip" &&
+                [0, 2].map((start) => (
+                  <Group key={start} flow-children="horizontal" style={pair}>
+                    {[start, start + 1].map((c) => (
+                      <R.Fragment key={c}>
+                        {button(
+                          (state.corner === c ? "✓ " : "") + corners[c],
+                          () => s.save({ corner: c }),
+                        )}
+                      </R.Fragment>
+                    ))}
+                  </Group>
+                ))}
+              {state.mode === "pip" && (
+                <>
+                  <label>
+                    Width · {state.size}%
+                    <input
+                      aria-label="Width"
+                      style={{
+                        width: "100%",
+                        margin: "6px 0",
+                        accentColor: "#66eed0",
+                      }}
+                      type="range"
+                      min="20"
+                      max="45"
+                      value={state.size}
+                      onChange={(e) => s.save({ size: +e.target.value })}
+                    />
+                  </label>
+                </>
+              )}
             </>
           )}
         </>
       )}
-      <strong>Quick launch</strong>
-      {[0, 2].map((start) => (
-        <Group key={start} flow-children="horizontal" style={pair}>
-          {sites.slice(start, start + 2).map(([label, url]) => (
-            <R.Fragment key={label}>
-              {button(label, () => s.open(url), label === "Stremio")}
-            </R.Fragment>
-          ))}
-        </Group>
-      ))}
-      <input
-        aria-label="Web address"
-        style={{ padding: 10, borderRadius: 6, minWidth: 0 }}
-        placeholder="example.com"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") s.open(draft);
-        }}
-      />
-      <small>
-        Steam + X for typing. Opening a page replaces the current tab.
+      <small style={{ color: "#9eb5c4", fontSize: 11 }}>
+        {active ? s.diagnostic + " · " : ""}alpha 13
       </small>
-      <Group flow-children="horizontal" style={pair}>
-        {button("Open", () => s.open(draft))}
-        {button("Bookmark", bookmark)}
-      </Group>
-      <small>
-        Bookmarks save the typed or launch address locally. Avoid private links.
-      </small>
-      {state.bookmarks.map((url) => (
-        <Group
-          flow-children="horizontal"
-          key={url}
-          style={{ ...pair, gridTemplateColumns: "minmax(0,1fr) auto" }}
-        >
-          {button(url.slice(8), () => s.open(url))}
-          {button("Remove", () =>
-            s.save({ bookmarks: state.bookmarks.filter((u) => u !== url) }),
-          )}
-        </Group>
-      ))}
     </Group>
   );
 }
@@ -1117,7 +1442,7 @@ export default function DeckSurf() {
     ),
     onDismount() {
       window.removeEventListener("resize", session.refresh);
-      session.close();
+      session.closeAll();
       api.routerHook.removeGlobalComponent("DeckSurfSurface");
     },
   };
