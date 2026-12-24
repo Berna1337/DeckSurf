@@ -1,4 +1,4 @@
-name: Build DeckSurf
+name: Build DeckySurf
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -22,6 +22,6 @@ jobs:
       - run: npm run package
       - uses: actions/upload-artifact@v6
         with:
-          name: DeckSurf
-          path: DeckSurf-*.zip
+          name: DeckySurf
+          path: DeckySurf-*.zip
           if-no-files-found: error

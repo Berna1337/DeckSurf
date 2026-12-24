@@ -1,4 +1,4 @@
-"""DeckSurf only persists explicitly bookmarked pages and layout preferences."""
+"""DeckySurf only persists explicitly bookmarked pages and layout preferences."""
 import asyncio
 import os
 import re
@@ -99,6 +99,20 @@ class Plugin:
         self.unloading = False
         self.originals = {}
         self.path = folder / "preferences.json"
+        if folder.name == "DeckySurf" and not self.path.exists():
+            self._import_decksurf(folder.parent / "DeckSurf" / "preferences.json")
+
+    def _import_decksurf(self, legacy):
+        """Copy validated settings from our old plugin once, leaving the original intact."""
+        try:
+            if legacy.parent.is_symlink() or legacy.is_symlink() or not legacy.is_file():
+                return
+            prefs = clean(json.loads(legacy.read_text(encoding="utf-8")))
+            with self.path.open("x", encoding="utf-8") as target:
+                json.dump(prefs, target)
+        except (OSError, ValueError, RecursionError):
+            # A missing or unreadable legacy file must not block a fresh install.
+            pass
 
     async def _unload(self):
         async with self.mix_lock:
@@ -234,7 +248,7 @@ def viewport(width, height, percent):
 def owned_target(tabs, token):
     # Never attach by domain, page title, list order or user-provided socket URL.
     matches = [t for t in tabs if t.get("type") == "page"
-               and t.get("url") == "about:blank#decksurf-" + token]
+               and t.get("url") == "about:blank#deckysurf-" + token]
     if len(matches) != 1:
         return None
     target = matches[0].get("id", "")

@@ -1,27 +1,36 @@
-# DeckSurf
+# DeckySurf
 
 A Steam Deck Gaming Mode browser with four tabs, picture-in-picture and fullscreen.
 
-## Alpha 13 · Tabs and manual fullscreen
+## Alpha 14 · Upgrading from DeckSurf
+
+DeckySurf is the new name for DeckSurf. Decky treats the two names as separate plugins.
+
+1. Close your DeckSurf tabs so the game volume is restored.
+2. Install the **DeckySurf** ZIP through Decky Developer settings.
+3. Check your bookmarks and PiP layout in DeckySurf. On first launch, it copies valid settings from DeckSurf if available. It leaves the original settings intact and keeps any existing DeckySurf preferences.
+4. Once you have checked the new plugin, uninstall the old **DeckSurf** entry in Decky.
+
+## Tabs and manual fullscreen
 
 - **Return to game** dismisses Quick Access and keeps your current display mode. **Fullscreen** and **Back to PiP** are the only controls that switch modes. To see the game without the browser, choose **Hide video**.
 - **New tab** opens the site picker. Choose a shortcut or bookmark, or type an HTTPS address with **Steam + X**. **Cancel** returns to the current page. No browser view is created until you choose a site.
 - Use the numbered site buttons to switch between up to four live tabs. Only the selected tab is visible and accepts input. The labels identify launch sites. Sites may pause playback when hidden. Each tab keeps its own history and zoom settings while open.
-- **Close tab** closes the selected page and shows a neighboring tab. Closing the last one removes the overlay. Tabs are temporary and do not reopen after unloading DeckSurf.
+- **Close tab** closes the selected page and shows a neighboring tab. Closing the last one removes the overlay. Tabs are temporary and do not reopen after unloading DeckySurf.
 
 The **Page** section contains navigation, zoom and **Open here**, which replaces the selected page. **Audio** controls the shared mix. **Layout** adjusts PiP position and width. Display mode and PiP layout are shared across tabs.
 
 ## Game and browser volume
 
-1. Start a game and play something in DeckSurf. Open **Audio**, then **Choose game audio** and pick the game by name. If it is missing, let the game play sound and choose **Refresh audio**.
+1. Start a game and play something in DeckySurf. Open **Audio**, then **Choose game audio** and pick the game by name. If it is missing, let the game play sound and choose **Refresh audio**.
 2. Use the independent sliders or the **Game − / +** and **Browser − / +** buttons for 10 percentage point steps. Try 40% game and 80% browser for dialogue. The controls work while video is hidden.
 3. **Change game** lets you select another stream. If a game restarts or changes its audio output, you may need to select it again.
 
-Game volume changes the selected SteamOS playback stream through pactl. It leaves master volume alone. The picker filters common Steam and chat streams, but check the displayed name before adjusting it. DeckSurf saves each stream’s original channel levels before the first adjustment. Closing the last tab or unloading the plugin restores those levels for matching live streams. Hiding the video or dismissing Quick Access keeps your mix. If the game exits first, the stream disappears and DeckSurf cannot restore it. One browser slider and mute button adjust accessible players across the open tabs, so you can control a video while reading a guide. If the mixer is unavailable, the browser controls remain usable.
+Game volume changes the selected SteamOS playback stream through pactl. It leaves master volume alone. The picker filters common Steam and chat streams, but check the displayed name before adjusting it. DeckySurf saves each stream’s original channel levels before the first adjustment. Closing the last tab or unloading the plugin restores those levels for matching live streams. Hiding the video or dismissing Quick Access keeps your mix. If the game exits first, the stream disappears and DeckySurf cannot restore it. One browser slider and mute button adjust accessible players across the open tabs, so you can control a video while reading a guide. If the mixer is unavailable, the browser controls remain usable.
 
 ## Stremio Web
 
-The Stremio shortcut opens Stremio Web with the standard browser controls. DeckSurf no longer launches a streaming server or changes transcoding settings.
+The Stremio shortcut opens Stremio Web with the standard browser controls. DeckySurf no longer launches a streaming server or changes transcoding settings.
 
 ## Listening with the video hidden
 
@@ -34,15 +43,15 @@ The first controls are **Close tab**, **Hide video**, **Mute** and **Return to g
 
 ## Installation and controls
 
-1. Download the versioned DeckSurf ZIP from [Releases](https://github.com/Berna1337/DeckSurf/releases). Install it through Decky Developer settings without unzipping.
+1. Download the versioned DeckySurf ZIP from this repository’s **Releases** section. Install it through Decky Developer settings without unzipping.
 2. Launch a site from Quick Access. PiP starts in **Auto fit**, which requests a page at least 640 CSS pixels wide where the 25% minimum allows. The width slider still controls the physical window.
 3. Choose **Fullscreen** for sign-in and cookie dialogs. Touch the page as in PiP. With the panel open the page uses the remaining space. Dismiss Quick Access to fill the display. Reopen it for controls.
 4. Use **Zoom −** or **Zoom +** in either mode, from 25% to 200%. Try 75% for Twitch. Select **100%** to restore normal rendering. Each mode remembers its own zoom until you close the tab.
-5. Choose **Back to PiP** to see your game alongside the page. Switching modes does not reload the site. A site's own fullscreen button is separate from DeckSurf's window controls.
+5. Choose **Back to PiP** to see your game alongside the page. Switching modes does not reload the site. A site's own fullscreen button is separate from DeckySurf's window controls.
 
 No custom controller bindings. The footer shows the overlay status and plugin version. Zoom unavailable means the local browser connection or scaling request failed. The page remains usable. Close the tab and reopen to retry.
 
-To roll back, close the tab and uninstall DeckSurf in Decky. If Steam shows a render error, use its touchscreen option to disable DeckSurf and restart Steam.
+To roll back, close the tab and uninstall DeckySurf in Decky. If Steam shows a render error, use its touchscreen option to disable DeckySurf and restart Steam.
 
 ## Privacy and limitations
 

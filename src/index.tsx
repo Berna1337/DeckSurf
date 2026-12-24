@@ -69,7 +69,7 @@ type Host = {
   BrowserWindow?: { innerWidth: number; innerHeight: number };
   CompositionStateStore?: Composition;
 };
-const owner = "DeckSurf.PiP";
+const owner = "DeckySurf.PiP";
 const notification = 1; // Steam draws the UI but leaves game input with the game.
 
 type Api = {
@@ -294,7 +294,7 @@ class Session {
     let timer: number | undefined;
     let ok = false;
     try {
-      view.LoadURL("about:blank#decksurf-" + token);
+      view.LoadURL("about:blank#deckysurf-" + token);
       ok = await Promise.race([
         this.api.call("bind_view", token),
         new Promise<false>((resolve) => {
@@ -594,7 +594,7 @@ class Session {
       const token = Array.from(bytes, (b) =>
         b.toString(16).padStart(2, "0"),
       ).join("");
-      view = host.CreateBrowserView("decksurf-" + token);
+      view = host.CreateBrowserView("deckysurf-" + token);
       tab = {
         token,
         view,
@@ -1025,7 +1025,7 @@ function Panel({
           <strong
             style={{ color: "#70efd5", letterSpacing: 1.6, fontSize: 11 }}
           >
-            DECKSURF
+            DECKYSURF
           </strong>
           <small>
             {active
@@ -1368,7 +1368,7 @@ function Panel({
         </>
       )}
       <small style={{ color: "#9eb5c4", fontSize: 11 }}>
-        {active ? s.diagnostic + " · " : ""}alpha 13
+        {active ? s.diagnostic + " · " : ""}alpha 14
       </small>
     </Group>
   );
@@ -1394,10 +1394,10 @@ function compositionHook() {
   }
 }
 
-export default function DeckSurf() {
+export default function DeckySurf() {
   const bridge =
     window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit;
-  const api = bridge.connect(2, "DeckSurf");
+  const api = bridge.connect(2, "DeckySurf");
   const useComposition = compositionHook();
   const session = new Session(api, !!useComposition);
   function Surface({ level }: { level: number }) {
@@ -1412,10 +1412,10 @@ export default function DeckSurf() {
       </Boundary>
     );
   }
-  api.routerHook.addGlobalComponent("DeckSurfSurface", Overlay);
+  api.routerHook.addGlobalComponent("DeckySurfSurface", Overlay);
   window.addEventListener("resize", session.refresh);
   return {
-    name: "DeckSurf",
+    name: "DeckySurf",
     icon: (
       <svg
         viewBox="0 0 24 24"
@@ -1430,10 +1430,10 @@ export default function DeckSurf() {
         <rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" />
       </svg>
     ),
-    titleView: <strong>DeckSurf</strong>,
+    titleView: <strong>DeckySurf</strong>,
     content: (
       <Boundary
-        fallback={<div>DeckSurf panel unavailable. Reload the plugin.</div>}
+        fallback={<div>DeckySurf panel unavailable. Reload the plugin.</div>}
       >
         <Boundary fallback={<Panel session={session} />}>
           <Panel session={session} native />
@@ -1443,7 +1443,7 @@ export default function DeckSurf() {
     onDismount() {
       window.removeEventListener("resize", session.refresh);
       session.closeAll();
-      api.routerHook.removeGlobalComponent("DeckSurfSurface");
+      api.routerHook.removeGlobalComponent("DeckySurfSurface");
     },
   };
 }

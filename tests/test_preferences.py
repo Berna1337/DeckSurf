@@ -1,4 +1,6 @@
 import asyncio
+import json
+from pathlib import Path
 import sys
 import tempfile
 import types
@@ -20,6 +22,35 @@ class Preferences(unittest.IsolatedAsyncioTestCase):
             plugin.path.write_text("invalid")
             self.assertEqual(await plugin.read_preferences(), main.clean({}))
 
+    async def test_upgrade_preserves_old_settings_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            legacy = Path(root) / "DeckSurf" / "preferences.json"
+            legacy.parent.mkdir()
+            prefs = {"bookmarks": ["https://example.org/"], "corner": 3, "size": 37}
+            source = json.dumps({**prefs, "history": ["private"]})
+            legacy.write_text(source)
+            main.decky.DECKY_PLUGIN_SETTINGS_DIR = str(Path(root) / "DeckySurf")
+            plugin = main.Plugin()
+            await plugin._main()
+            self.assertEqual(await plugin.read_preferences(), prefs)
+            self.assertEqual(json.loads(plugin.path.read_text()), prefs)
+            self.assertEqual(legacy.read_text(), source)
+            await plugin.save_preferences({})
+            await plugin._main()
+            self.assertEqual(await plugin.read_preferences(), main.clean({}))
+
+    async def test_invalid_legacy_settings_are_ignored(self):
+        with tempfile.TemporaryDirectory() as root:
+            legacy = Path(root) / "DeckSurf" / "preferences.json"
+            legacy.parent.mkdir()
+            main.decky.DECKY_PLUGIN_SETTINGS_DIR = str(Path(root) / "DeckySurf")
+            for value in ("bad json", '{"bookmarks":["file:///not-allowed"]}'):
+                legacy.write_text(value)
+                plugin = main.Plugin()
+                await plugin._main()
+                self.assertFalse(plugin.path.exists())
+                self.assertEqual(await plugin.read_preferences(), main.clean({}))
+
     def test_bad_values(self):
         for value in ({"size": 80}, {"corner": -1}, {"bookmarks": ["file:///tmp"]},
                       {"bookmarks": ["https://user:pass@example.org"]}):
@@ -39,7 +70,7 @@ class Preferences(unittest.IsolatedAsyncioTestCase):
 
     def test_only_own_blank_view(self):
         token="a"*32
-        view=dict(type="page",url="about:blank#decksurf-"+token,id="target")
+        view=dict(type="page",url="about:blank#deckysurf-"+token,id="target")
         self.assertEqual(main.owned_target([view],token),"target")
         self.assertIsNone(main.owned_target([view,view],token))
         self.assertIsNone(main.owned_target([dict(view,url="https://example.org")],token))
@@ -57,7 +88,7 @@ class Views(unittest.IsolatedAsyncioTestCase):
 
     async def test_independent_connections_and_limit(self):
         tokens = [c * 32 for c in "abcde"]
-        targets = [dict(type="page", url="about:blank#decksurf-" + t, id=f"tab{i}")
+        targets = [dict(type="page", url="about:blank#deckysurf-" + t, id=f"tab{i}")
                    for i, t in enumerate(tokens)]
         sessions = []
         def session(**kwargs):

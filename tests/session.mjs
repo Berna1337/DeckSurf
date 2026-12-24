@@ -101,7 +101,7 @@ function createView(key) {
   return {
     GetBrowser: () => browser,
     LoadURL: (url) => {
-      const prefix = "about:blank#decksurf-";
+      const prefix = "about:blank#deckysurf-";
       if (url.startsWith(prefix)) tab.token = url.slice(prefix.length);
       else {
         tab.loads.push(url);
@@ -142,7 +142,7 @@ globalThis.DFL = {
 window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit =
   {
     connect(version, name) {
-      assert.equal(name, "DeckSurf");
+      assert.equal(name, "DeckySurf");
       return {
         routerHook: {
           addGlobalComponent: (_, c) => (overlay = c),
@@ -218,7 +218,10 @@ async function change(label, value) {
 }
 test("quick launch moves by row vertically and column horizontally", async () => {
   app = plugin();
+  assert.equal(app.name, "DeckySurf");
+  assert.equal(app.titleView.props.children, "DeckySurf");
   await render();
+  assert.match(document.body.textContent, /DECKYSURF/);
   document.querySelector("button").focus();
   for (const [key, expected] of [
     ["ArrowDown", "Twitch"],
@@ -254,7 +257,7 @@ test("direct PiP survives panel dismissal without releasing the overlay", async 
   assert.equal(dismissals, 0);
   assert.match(document.body.textContent, /Native/);
   assert.match(document.body.textContent, /Fullscreen/);
-  assert.deepEqual(requests, [[1, "DeckSurf.PiP"]]);
+  assert.deepEqual(requests, [[1, "DeckySurf.PiP"]]);
   assert.deepEqual(bounds.at(-1), [498, 12, 410, 231]);
   assert.equal(inputs.at(-1), true);
   await click("Return to game");
