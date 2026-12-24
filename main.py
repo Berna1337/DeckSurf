@@ -79,11 +79,13 @@ class Plugin:
         method, params = viewport(width, height, percent)
         return await self._request(token, method, params) is not None
 
-    async def player_audio(self, token, level=None):
+    async def player_audio(self, token, level=None, mute=None):
+        if mute is not None and type(mute) is not bool:
+            return None
         if level is not None and (type(level) is not int or not 0 <= level <= 100):
             return None
         result = await self._request(token, "Runtime.evaluate", {
-            "expression": _PLAYER.replace("LEVEL_VALUE", json.dumps(level)),
+            "expression": _PLAYER.replace("LEVEL_VALUE", json.dumps(level)).replace("MUTE_VALUE", json.dumps(mute)),
             "returnByValue": True,
         })
         data = (result or {}).get("result", {}).get("value")
@@ -93,9 +95,7 @@ class Plugin:
             return {"found": False}
         if type(data.get("level")) is not int or not 0 <= data["level"] <= 100:
             return None
-        return {"found": True, "level": data["level"],
-                **{key: data.get(key) is True for key in ("muted", "paused", "aac", "ac3", "eac3")},
-                "decoded": data.get("decoded") if type(data.get("decoded")) is bool else None}
+        return {"found": True, "level": data["level"], "muted": data.get("muted") is True}
 
     async def _request(self, token, method, params):
         async with self.lock:
@@ -151,10 +151,10 @@ def owned_target(tabs, token):
     return target if re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", target) else None
 
 
-# Only the fixed, bounded numeric volume is supplied by the UI. Never return page content.
+# Only a bounded volume and a boolean mute flag can be supplied by the UI.
 _PLAYER = r"""
 (() => {
-  const level = LEVEL_VALUE;
+  const level = LEVEL_VALUE, mute = MUTE_VALUE;
   const players = [];
   function collect(root) {
     if (!root) return;
@@ -168,16 +168,8 @@ _PLAYER = r"""
   const media = playing.find(m => m.webkitAudioDecodedByteCount > 0) ||
                 playing[0] || players.find(m => m.readyState > 0) || players[0];
   if (!media) return {found:false};
-  if (level !== null) {
-    media.volume = level / 100;
-    media.muted = level === 0;
-  }
-  const supports = codec => !!media.canPlayType('audio/mp4; codecs="' + codec + '"');
-  return {
-    found:true, muted:media.muted, paused:media.paused, level:Math.round(media.volume*100),
-    decoded:typeof media.webkitAudioDecodedByteCount === 'number' ?
-        media.webkitAudioDecodedByteCount > 0 : null,
-    aac:supports("mp4a.40.2"), ac3:supports("ac-3"), eac3:supports("ec-3")
-  };
+  if (level !== null) media.volume = level / 100;
+  if (mute !== null) media.muted = mute;
+  return {found:true, muted:media.muted, level:Math.round(media.volume*100)};
 })()
 """

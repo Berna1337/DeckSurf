@@ -11,6 +11,8 @@ type State = Preferences & {
   zoomStatus: "Connecting" | "Applying" | "Ready" | "Unavailable";
   address: string;
   volume: number;
+  muted: boolean;
+  hidden: boolean;
   notice: string;
 };
 type AudioReport =
@@ -19,11 +21,6 @@ type AudioReport =
       found: true;
       level: number;
       muted: boolean;
-      paused: boolean;
-      decoded: boolean | null;
-      aac: boolean;
-      ac3: boolean;
-      eac3: boolean;
     };
 type Browser = {
   SetWindowStackingOrder?(order: number): void;
@@ -66,6 +63,7 @@ type Api = {
     method: "player_audio",
     token: string,
     level: number | null,
+    mute: boolean | null,
   ): Promise<AudioReport | null>;
   call(method: "read_preferences"): Promise<Preferences>;
   call(method: string, ...args: unknown[]): Promise<boolean>;
@@ -189,6 +187,8 @@ class Session {
     zoomStatus: "Connecting",
     address: "",
     volume: 100,
+    muted: false,
+    hidden: false,
     notice: "",
     bookmarks: [],
     corner: 0,
@@ -280,8 +280,31 @@ class Session {
       this.close("Steam could not load this page.");
     }
   }
+  toggleHidden() {
+    if (!this.view) return;
+    const hidden = !this.state.hidden;
+    this.cancelRetries();
+    if (hidden) {
+      try {
+        const b = this.view.GetBrowser();
+        b.SetVisible(false);
+        try {
+          b.SetFocus?.(false);
+          b.SetAcceptsInput?.(false);
+        } catch {}
+      } catch {
+        this.update({ notice: "Steam could not hide the video." });
+        return;
+      }
+      this.release();
+    } else {
+      this.acquire();
+    }
+    this.update({ hidden, notice: "" });
+    if (!hidden) this.refresh();
+  }
   switchMode(mode: "pip" | "fullscreen") {
-    if (!this.view || this.state.mode === mode) return;
+    if (!this.view || this.state.hidden || this.state.mode === mode) return;
     this.release();
     this.layer = mode === "fullscreen" ? 2 : notification;
     this.acquire();
@@ -323,6 +346,8 @@ class Session {
   }
   panel(open: boolean) {
     this.panelOpen = open;
+    if (open && this.connected && this.audioTimer === undefined)
+      void this.audio();
     this.refresh();
   }
   private acquire() {
@@ -395,7 +420,7 @@ class Session {
     this.retries = [];
   }
   refresh = () => {
-    if (!this.view) return;
+    if (!this.view || this.state.hidden) return;
     this.cancelRetries();
     this.layout();
     if (this.view)
@@ -404,7 +429,7 @@ class Session {
       );
   };
   private layout = () => {
-    if (!this.view) return;
+    if (!this.view || this.state.hidden) return;
     try {
       const browser = this.view.GetBrowser();
       const bounds = rectangle(this.state, area(this.host, this.panelOpen));
@@ -431,7 +456,7 @@ class Session {
   private monitor() {
     if (this.watch !== undefined) return;
     this.watch = window.setInterval(() => {
-      if (!this.view) return;
+      if (!this.view || this.state.hidden) return;
       const bounds = rectangle(this.state, area(this.host, this.panelOpen));
       if (this.lastRect !== bounds.join(",")) {
         this.refresh();
@@ -462,11 +487,14 @@ class Session {
       this.view ??= host.CreateBrowserView("decksurf-main");
       this.audioSeq++;
       window.clearTimeout(this.audioTimer);
+      this.audioTimer = undefined;
       this.update({
         mode: fresh ? "pip" : this.state.mode,
         address: url,
         notice: "",
         volume: 100,
+        muted: false,
+        hidden: false,
       });
       if (fresh) void this.bind(this.view);
       else if (!this.binding) this.view.LoadURL(url);
@@ -490,87 +518,73 @@ class Session {
     this.update({ volume: level });
     window.clearTimeout(this.audioTimer);
     this.audioSeq++;
-    this.audioTimer = window.setTimeout(() => void this.audio(level), 100);
+    this.audioTimer = window.setTimeout(
+      () => void this.audio(level, level === 0),
+      100,
+    );
   }
-  async audio(level: number | null = null) {
+  toggleMute() {
+    const muted = !this.state.muted;
+    const level = this.audioTimer !== undefined ? this.state.volume : null;
+    void this.audio(!muted && this.state.volume === 0 ? 50 : level, muted);
+  }
+  async audio(level: number | null = null, mute: boolean | null = null) {
     window.clearTimeout(this.audioTimer);
+    this.audioTimer = undefined;
     const seq = ++this.audioSeq;
     const token = this.token;
     let report: AudioReport | null = null;
     if (this.connected) {
       try {
-        report = await this.api.call("player_audio", token, level);
+        report = await this.api.call("player_audio", token, level, mute);
       } catch {}
     }
     if (this.audioSeq !== seq || this.token !== token) return;
+    const reading = level === null && mute === null;
     if (!report) {
-      if (level !== null) {
-        const b = this.view?.GetBrowser();
-        const run = b?.ExecuteJavascript ?? b?.RunJavascript;
-        if (run && Number.isInteger(level) && level >= 0 && level <= 100) {
-          try {
-            run.call(
-              b,
-              'document.querySelectorAll("video,audio").forEach(m=>{if(!m.paused){m.volume=' +
-                level / 100 +
-                ";m.muted=" +
-                (level === 0) +
-                "}})",
-            );
-            this.update({
-              notice: "Volume requested. Player state unavailable.",
-            });
-            return;
-          } catch {}
-        }
+      if (reading) return;
+      const b = this.view?.GetBrowser();
+      const run = b?.ExecuteJavascript ?? b?.RunJavascript;
+      if (run) {
+        try {
+          const setLevel =
+            level === null ? "" : "m.volume=" + level / 100 + ";";
+          run.call(
+            b,
+            'document.querySelectorAll("video,audio").forEach(m=>{if(!m.paused){' +
+              setLevel +
+              "m.muted=" +
+              Boolean(mute) +
+              "}})",
+          );
+          this.update({
+            muted: Boolean(mute),
+            volume: level ?? this.state.volume,
+            notice:
+              "Player state unavailable. Use the site controls if needed.",
+          });
+          return;
+        } catch {}
       }
-      this.update({
-        notice: "Audio check unavailable. Try closing and reopening this tab.",
-      });
+      this.update({ notice: "Use the player’s own audio controls." });
       return;
     }
     if (!report.found) {
-      this.update({
-        notice: "No accessible player. Start playback and check again.",
-      });
+      if (!reading)
+        this.update({ notice: "Start playback before adjusting the audio." });
       return;
     }
-    const codecs = [
-      report.aac ? "AAC" : "",
-      report.ac3 ? "AC-3" : "",
-      report.eac3 ? "E-AC-3" : "",
-    ]
-      .filter(Boolean)
-      .join(", ");
-    const decoded =
-      report.decoded === null
-        ? "Decode status unknown"
-        : report.decoded
-          ? "Audio decoded"
-          : "No decoded audio yet";
-    const hint =
-      report.muted || !report.level
-        ? "Try Unmute."
-        : !report.paused && report.decoded === false
-          ? "Try a different audio track or source."
-          : "";
     this.update({
       volume: report.level,
-      notice: [
-        report.paused ? "Paused" : "Playing",
-        report.muted ? "Muted" : report.level + "%",
-        decoded,
-        "Browser support: " + (codecs || "none of AAC, AC-3, E-AC-3"),
-        hint,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      muted: report.muted || report.level === 0,
+      ...(reading ? {} : { notice: "" }),
     });
   }
   close(notice = "") {
     this.cancelRetries();
     this.audioSeq++;
     window.clearTimeout(this.audioTimer);
+    this.audioTimer = undefined;
     window.clearInterval(this.watch);
     this.watch = undefined;
     this.release();
@@ -593,6 +607,8 @@ class Session {
     }
     this.update({
       mode: "closed",
+      hidden: false,
+      muted: false,
       address: "",
       notice,
       zoomStatus: "Connecting",
@@ -727,7 +743,7 @@ function Panel({
         }}
       >
         <strong style={{ color: "#70efd5", letterSpacing: 2, fontSize: 11 }}>
-          DECKSURF　/　{state.mode.toUpperCase()}
+          DECKSURF　/　{state.hidden ? "HIDDEN" : state.mode.toUpperCase()}
         </strong>
         <div style={{ marginTop: 5, fontSize: 19, fontWeight: 600 }}>
           {active ? new URL(state.address).hostname : "Where to?"}
@@ -737,25 +753,55 @@ function Panel({
         </small>
         {active && (
           <div>
-            <small>{s.diagnostic} · alpha 6</small>
+            <small>{s.diagnostic} · alpha 7</small>
           </div>
         )}
       </div>
+      {active && (
+        <>
+          <Group flow-children="horizontal" style={pair}>
+            {button("Close tab", () => s.close())}
+            {button(state.hidden ? "Show video" : "Hide video", () =>
+              s.toggleHidden(),
+            )}
+          </Group>
+          <Group flow-children="horizontal" style={pair}>
+            {button(state.muted ? "Unmute" : "Mute", () => s.toggleMute())}
+            {button(
+              "Return to game",
+              () => {
+                if (!state.hidden) s.switchMode("pip");
+                DFL.Navigation?.CloseSideMenus?.();
+              },
+              true,
+            )}
+          </Group>
+          <label>
+            Page volume · {state.volume}%
+            <input
+              aria-label="Volume"
+              style={{ width: "100%" }}
+              type="range"
+              min="0"
+              max="100"
+              value={state.volume}
+              onChange={(e) => s.volume(+e.target.value)}
+            />
+          </label>
+          {state.hidden && (
+            <small>
+              Tab hidden. Show video to resume viewing without reloading.
+            </small>
+          )}
+        </>
+      )}
       {state.notice && (
         <div role="status" style={{ color: "#ffdc99" }}>
           {state.notice}
         </div>
       )}
-      {active && (
+      {active && !state.hidden && (
         <>
-          {button(
-            "Return to game",
-            () => {
-              s.switchMode("pip");
-              DFL.Navigation?.CloseSideMenus?.();
-            },
-            true,
-          )}
           {button(
             state.mode === "pip" ? "Expand to fullscreen" : "Back to PiP",
             () => s.switchMode(state.mode === "pip" ? "fullscreen" : "pip"),
@@ -805,10 +851,7 @@ function Panel({
             {button("Back", () => s.navigate("GoBack"))}
             {button("Forward", () => s.navigate("GoForward"))}
           </Group>
-          <Group flow-children="horizontal" style={pair}>
-            {button("Reload", () => s.navigate("Reload"))}
-            {button("Close tab", () => s.close())}
-          </Group>
+          {button("Reload", () => s.navigate("Reload"))}
           {state.mode === "pip" && (
             <>
               <label>
@@ -825,22 +868,6 @@ function Panel({
               </label>
             </>
           )}
-          <Group flow-children="horizontal" style={pair}>
-            {button("Check audio", () => void s.audio())}
-            {button("Unmute", () => void s.audio(state.volume || 50))}
-          </Group>
-          <label>
-            Page volume · {state.volume}%
-            <input
-              aria-label="Volume"
-              style={{ width: "100%" }}
-              type="range"
-              min="0"
-              max="100"
-              value={state.volume}
-              onChange={(e) => s.volume(+e.target.value)}
-            />
-          </label>
         </>
       )}
       <strong>Quick launch</strong>
@@ -921,7 +948,7 @@ export default function DeckSurf() {
   }
   function Overlay() {
     const state = R.useSyncExternalStore(session.subscribe, session.snapshot);
-    return state.mode === "closed" || session.direct ? null : (
+    return state.mode === "closed" || state.hidden || session.direct ? null : (
       <Boundary fallback={null}>
         <Surface level={state.mode === "fullscreen" ? 2 : notification} />
       </Boundary>

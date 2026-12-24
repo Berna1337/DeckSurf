@@ -38,6 +38,7 @@ const requests = [],
   stacking = [];
 const focus = [];
 const viewport = { innerWidth: 1280, innerHeight: 800 };
+const visibility = [];
 const browser = {
   SetWindowStackingOrder(level) {
     stacking.push(level);
@@ -53,7 +54,7 @@ const browser = {
     bounds.push(args);
   },
   SetVisible(v) {
-    assert.equal(v, true);
+    visibility.push(v);
   },
   ExecuteJavascript(code) {
     scripts.push(code);
@@ -104,8 +105,8 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
         },
         async call(method, prefs, ...args) {
           if (method === "player_audio") {
-            if (args[0] !== null)
-              player = { ...player, level: args[0], muted: args[0] === 0 };
+            if (args[0] !== null) player.level = args[0];
+            if (args[1] !== null) player.muted = args[1];
             return player;
           }
           if (method === "bind_view") return canZoom;
@@ -317,20 +318,54 @@ test("stale keyboard tree never reserves a bottom strip", async () => {
   delete DFL.getGamepadNavigationTrees;
   await click("Close tab");
 });
-test("audio check is read-only and unmute handles a muted player at full volume", async () => {
+test("top controls toggle mute independently of volume", async () => {
+  player = { found: true, level: 37, muted: false };
   await click("Stremio");
-  player = { ...player, level: 100, muted: true };
-  await click("Check audio");
-  assert.match(document.body.textContent, /Muted/);
+  assert.doesNotMatch(document.body.textContent, /Check audio/);
+  assert.equal(document.querySelector("button").textContent, "Close tab");
+  await click("Mute");
   assert.equal(player.muted, true);
+  assert.equal(player.level, 37);
   await click("Unmute");
   assert.equal(player.muted, false);
-  assert.match(document.body.textContent, /No decoded audio/);
-  assert.match(document.body.textContent, /Browser support: AAC/);
-  player = { ...player, decoded: true };
-  await click("Check audio");
-  assert.match(document.body.textContent, /Audio decoded/);
+  assert.equal(player.level, 37);
   await click("Close tab");
+});
+test("hidden video stays hidden through resize and menu dismissal, then restores the same view", async () => {
+  await click("YouTube");
+  const count = loads.length,
+    original = views;
+  for (const full of [false, true]) {
+    if (full) await click("Expand to fullscreen");
+    const layer = full ? 2 : 1;
+    const saved = bounds.at(-1);
+    await click("Hide video");
+    assert.equal(visibility.at(-1), false);
+    assert.equal(inputs.at(-1), false);
+    assert.equal(releases.at(-1)[0], layer);
+    assert.equal(player.muted, false);
+    await click("Mute");
+    assert.equal(player.muted, true);
+    await click("Return to game");
+    await render(false);
+    window.dispatchEvent(new window.Event("resize"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    await render();
+    assert.equal(visibility.at(-1), false);
+    await click("Unmute");
+    await click("Show video");
+    assert.equal(visibility.at(-1), true);
+    assert.deepEqual(bounds.at(-1), saved);
+    assert.equal(requests.at(-1)[0], layer);
+    assert.equal(views, original);
+    assert.equal(loads.length, count);
+  }
+  await click("Hide video");
+  await click("Close tab");
+  assert.equal(destroyed, views);
+  assert.deepEqual(releases, requests);
 });
 test("no zoom service still loads the site and reports unavailable", async () => {
   canZoom = false;

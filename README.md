@@ -2,11 +2,14 @@
 
 A single-tab picture-in-picture browser for Steam Deck Gaming Mode.
 
-## Alpha 6 · display height and audio
+## Alpha 7 · listening with the video hidden
 
-Fullscreen and lower corners use the full Steam viewport. Keyboard navigation entries no longer reserve a permanent strip at the bottom. The onscreen keyboard may cover the lower part of the page while typing.
+The first controls are **Close tab**, **Hide video**, **Mute** and **Return to game**.
 
-While a video is playing, choose **Check audio**. This reads the current player without changing playback. If muted, lower the page volume first or press **Unmute** to use the current setting. Audio decoded means the player has decoded audio bytes during playback. It cannot confirm sound reached your speakers. If no audio is decoded after several seconds, try another track or a different source using one of the listed formats. Browser support is a capability check, not identification of the stream codec.
+- **Hide video** hides the view and releases the overlay without pausing, muting or navigating the tab. Dismiss Quick Access to play. A site may pause playback when its page becomes hidden.
+- **Show video** restores the same tab, mode, size and position.
+- **Mute** and **Unmute** change the player mute flag. Volume stays at its current setting. If the slider is at zero, Unmute restores 50%.
+- **Close tab** stops playback and destroys the tab, including while hidden.
 
 ## Installation and controls
 
@@ -22,7 +25,7 @@ To roll back, close the tab and uninstall DeckSurf in Decky. If Steam shows a re
 
 ## Privacy and limitations
 
-Zoom uses the existing local Chromium debugging interface that Decky uses. The backend matches a unique blank page created for this view before it loads your site. It supports viewport scaling and fixed player volume and audio checks on that session only. It drops the connection on close. Audio checks return playback flags, volume and format support without sending page content to the panel. It does not enable remote debugging or open a network listener. The feature requires aiohttp in the Decky runtime and a compatible Steam browser. The scale label reflects Chromium accepting the request, not verification of the page layout.
+Zoom uses the existing local Chromium debugging interface that Decky uses. The backend matches a unique blank page created for this view before it loads your site. It supports viewport scaling and fixed player volume and audio checks on that session only. It drops the connection on close. The panel reads only player availability, volume and mute state from the active page. It does not enable remote debugging or open a network listener. The feature requires aiohttp in the Decky runtime and a compatible Steam browser. The scale label reflects Chromium accepting the request, not verification of the page layout.
 
 Only open trusted pages. The panel accepts HTTPS launch addresses. Steam handles page redirects, browser storage, cookies, media capabilities and sign-in. There is no separate private profile or guaranteed session restoration. Avoid sensitive logins until the browser integration is verified. Bookmarks save the typed address or original launch address including any query string. Do not bookmark links containing access tokens. The Python service stores explicit bookmarks and layout in preferences.json. It does not record browsing history.
 
