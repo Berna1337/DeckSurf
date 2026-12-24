@@ -46,7 +46,18 @@ type Browser = {
   ExecuteJavascript?(code: string): void;
   RunJavascript?(code: string): void;
 };
+type KeyboardRef = { ShowVirtualKeyboard(): void };
+type KeyboardManager = {
+  m_lastActiveVirtualKeyboardRef?: KeyboardRef;
+  m_currentVirtualKeyboardRef?: KeyboardRef | null;
+  IsShowingVirtualKeyboard?: {
+    Value: boolean;
+    Subscribe?(listener: (visible: boolean) => void): { Unsubscribe(): void };
+  };
+};
 type View = {
+  m_refKeyboard?: KeyboardRef;
+  m_VirtualKeyboardManager?: KeyboardManager;
   GetBrowser(): Browser;
   LoadURL(url: string): void;
   Destroy(): void;
@@ -65,6 +76,7 @@ type Composition = {
   RemoveMinimumCompositionStateRequest(level: number, owner: string): void;
 };
 type Host = {
+  VirtualKeyboardManager?: KeyboardManager;
   CreateBrowserView(key: string): View;
   BrowserWindow?: { innerWidth: number; innerHeight: number };
   CompositionStateStore?: Composition;
@@ -112,7 +124,11 @@ declare const DFL: {
 declare global {
   interface Window {
     SteamClient?: {
-      URL?: { ExecuteSteamURL?(url: string): void | Promise<void> };
+      Input?: {
+        RegisterForUserKeyboardMessages?(
+          listener: (message: { bChordInvoked?: boolean }) => void,
+        ): { unregister(): void };
+      };
     };
     __DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit: {
       connect(v: number, name: string): Api;
@@ -350,21 +366,92 @@ class Session {
     this.setInput(browser, false);
     if (tab === this.current) this.inputEnabled = undefined;
   }
-  async showKeyboard() {
+  private stopKeyboard?: () => void;
+  private keyboardTimer?: number;
+  private canType(tab: Tab) {
+    return (
+      this.current === tab &&
+      !this.state.hidden &&
+      !this.state.launcher &&
+      (this.panelOpen || this.state.mode === "fullscreen")
+    );
+  }
+  // Steam can dismiss its keyboard without moving the caret. Another click
+  // on the same field then need not produce a new browser focus event.
+  showKeyboard() {
     const tab = this.current;
-    if (!tab || this.state.hidden || !this.panelOpen || this.state.launcher)
+    if (!tab || !this.canType(tab)) return;
+    window.clearTimeout(this.keyboardTimer);
+    const manager =
+      tab.view.m_VirtualKeyboardManager ?? this.host?.VirtualKeyboardManager;
+    const ref = tab.view.m_refKeyboard;
+    if (!ref?.ShowVirtualKeyboard) {
+      this.update({
+        notice:
+          "This Steam version has no browser keyboard control. Try STEAM + X.",
+      });
       return;
-    const url = window.SteamClient?.URL;
+    }
     try {
       tab.view.GetBrowser().SetFocus?.(true);
     } catch {}
     try {
-      if (!url?.ExecuteSteamURL) throw Error();
-      await url.ExecuteSteamURL("steam://open/keyboard");
-      if (this.current === tab) this.update({ notice: "" });
+      ref.ShowVirtualKeyboard();
+      this.update({ notice: "" });
+      this.keyboardTimer = window.setTimeout(() => {
+        if (
+          this.canType(tab) &&
+          manager?.IsShowingVirtualKeyboard?.Value === false
+        )
+          this.update({
+            notice:
+              "Steam kept the browser keyboard closed. Select a text field and retry.",
+          });
+      }, 180);
     } catch {
-      if (this.current === tab)
-        this.update({ notice: "Select the text field and press STEAM + X." });
+      this.update({ notice: "Steam could not open the browser keyboard." });
+    }
+  }
+  private watchKeyboard(tab: Tab) {
+    const manager =
+      tab.view.m_VirtualKeyboardManager ?? this.host?.VirtualKeyboardManager;
+    const visible = manager?.IsShowingVirtualKeyboard;
+    const ref = tab.view.m_refKeyboard;
+    const input = window.SteamClient?.Input;
+    if (
+      !manager ||
+      !visible?.Subscribe ||
+      !ref ||
+      !input?.RegisterForUserKeyboardMessages
+    )
+      return;
+    // Steam also uses the chord to dismiss. Either listener may run first.
+    let dismissed = -Infinity;
+    try {
+      const changes = visible.Subscribe((open) => {
+        if (!open) dismissed = Date.now();
+      });
+      this.stopKeyboard = () => changes.Unsubscribe();
+      const chord = input.RegisterForUserKeyboardMessages((message) => {
+        const eligible = () =>
+          this.canType(tab) &&
+          visible.Value === false &&
+          !manager.m_currentVirtualKeyboardRef &&
+          manager.m_lastActiveVirtualKeyboardRef === ref &&
+          Date.now() - dismissed > 250;
+        if (!message.bChordInvoked || !eligible()) return;
+        // Let Steam handle the shortcut first. Only retry for our own field.
+        window.clearTimeout(this.keyboardTimer);
+        this.keyboardTimer = window.setTimeout(() => {
+          if (eligible()) this.showKeyboard();
+        }, 140);
+      });
+      this.stopKeyboard = () => {
+        changes.Unsubscribe();
+        chord.unregister();
+      };
+    } catch {
+      /* The Page button works without shortcut notifications. */
     }
   }
   toggleHidden() {
@@ -536,6 +623,11 @@ class Session {
     }, 350);
   }
   private clearLayout() {
+    window.clearTimeout(this.keyboardTimer);
+    try {
+      this.stopKeyboard?.();
+    } catch {}
+    this.stopKeyboard = undefined;
     this.cancelRetries();
     this.sequence++;
     window.clearTimeout(this.sizeTimer);
@@ -545,6 +637,7 @@ class Session {
   private activate(tab: Tab, notice = "", hidden = false) {
     this.clearLayout();
     this.current = tab;
+    this.watchKeyboard(tab);
     this.inputEnabled = undefined;
     if (!hidden) this.acquire();
     this.update({
@@ -1403,7 +1496,7 @@ function Panel({
         </>
       )}
       <small style={{ color: "#9eb5c4", fontSize: 11 }}>
-        {active ? s.diagnostic + " · " : ""}alpha 17
+        {active ? s.diagnostic + " · " : ""}alpha 18
       </small>
     </Group>
   );

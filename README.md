@@ -27,7 +27,7 @@ Hold **STEAM** and move your thumb across the **right trackpad** to point at lin
 
 In **PiP**, keep the DeckySurf panel open to interact with the page. Closing Quick Access sends input back to the game. In **fullscreen**, you can close Quick Access and keep browsing.
 
-If **STEAM + X** stops reopening the keyboard, select the text field, then choose **Page → Show keyboard** in DeckySurf. This asks Steam to reopen the keyboard for the visible tab. Support depends on the Steam client.
+To resume typing after dismissing the keyboard, select the field and press **STEAM + X**. If it stays closed, open DeckySurf and choose **Page → Show keyboard**. This uses the active tab’s Steam keyboard when the client supports it.
 
 ## Tabs and layout
 

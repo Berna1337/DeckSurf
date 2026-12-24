@@ -100,6 +100,9 @@ function createView(key) {
     },
   };
   return {
+    get m_refKeyboard() {
+      return tab.keyboard;
+    },
     GetBrowser: () => browser,
     LoadURL: (url) => {
       const prefix = "about:blank#deckysurf-";
@@ -714,11 +717,15 @@ test("a late browser connection loads only its own tab and never revives a close
   await click("Close tab");
 });
 test("keyboard can be requested repeatedly without a resize or retry clearing browser focus", async () => {
-  const urls = [];
-  window.SteamClient = { URL: { ExecuteSteamURL: (url) => urls.push(url) } };
   assert.doesNotMatch(document.body.textContent, /Check for updates/);
   await click("Google");
   const tab = tabs.at(-1);
+  let opens = 0;
+  tab.keyboard = {
+    ShowVirtualKeyboard() {
+      opens++;
+    },
+  };
   await click("Show keyboard");
   assert.equal(tab.focused, true);
   const count = focus.length;
@@ -734,7 +741,7 @@ test("keyboard can be requested repeatedly without a resize or retry clearing br
   assert.equal(tab.focused, true);
   await render();
   await click("Show keyboard");
-  assert.deepEqual(urls, Array(3).fill("steam://open/keyboard"));
+  assert.equal(opens, 3);
   await click("Back to PiP");
   await render(false);
   assert.equal(tab.focused, false);
@@ -744,18 +751,115 @@ test("keyboard can be requested repeatedly without a resize or retry clearing br
   await click("New tab");
   await click("Twitch");
   assert.equal(tab.focused, false);
+  let other = 0;
+  tabs.at(-1).keyboard = {
+    ShowVirtualKeyboard() {
+      other++;
+    },
+  };
   await click("Show keyboard");
+  assert.equal(other, 1);
+  assert.equal(opens, 4);
   assert.equal(tabs.at(-1).focused, true);
   await click("Hide video");
   assert.equal(tabs.at(-1).focused, false);
   assert.ok(!findButton("Show keyboard"));
   await click("Show video");
   assert.equal(tabs.at(-1).input, true);
-  delete window.SteamClient;
+  delete tabs.at(-1).keyboard;
   await click("Show keyboard");
   assert.match(document.body.textContent, /STEAM \+ X/);
   await click("Close tab");
   await click("Close tab");
+});
+test("Steam + X retries only a dismissed keyboard owned by the interactive tab", async () => {
+  const host = store.GamepadUIMainWindowInstance;
+  let changed,
+    chord,
+    opens = 0;
+  const visible = {
+    Value: false,
+    Subscribe(fn) {
+      changed = fn;
+      return {
+        Unsubscribe() {
+          changed = undefined;
+        },
+      };
+    },
+  };
+  const manager = (host.VirtualKeyboardManager = {
+    IsShowingVirtualKeyboard: visible,
+  });
+  window.SteamClient = {
+    Input: {
+      RegisterForUserKeyboardMessages(fn) {
+        chord = fn;
+        return {
+          unregister() {
+            chord = undefined;
+          },
+        };
+      },
+    },
+  };
+  const original = host.CreateBrowserView;
+  host.CreateBrowserView = (key) => {
+    const view = original(key);
+    tabs.at(-1).keyboard = {
+      ShowVirtualKeyboard() {
+        opens++;
+        visible.Value = true;
+        changed(true);
+      },
+    };
+    return view;
+  };
+  const press = () => chord({ bChordInvoked: true });
+  const wait = () =>
+    act(async () => {
+      await new Promise((r) => setTimeout(r, 290));
+    });
+  await click("Google");
+  await click("Fullscreen");
+  await render(false);
+  const ref = tabs.at(-1).keyboard;
+  manager.m_lastActiveVirtualKeyboardRef = ref;
+  press();
+  await wait();
+  assert.equal(opens, 1);
+  visible.Value = false;
+  changed(false);
+  press();
+  await wait();
+  assert.equal(opens, 1, "dismissal must stick");
+  press();
+  await wait();
+  assert.equal(opens, 2);
+  visible.Value = false;
+  changed(false);
+  await wait();
+  manager.m_lastActiveVirtualKeyboardRef = {};
+  press();
+  await wait();
+  assert.equal(opens, 2);
+  manager.m_lastActiveVirtualKeyboardRef = ref;
+  await render();
+  await click("Back to PiP");
+  await render(false);
+  press();
+  await wait();
+  assert.equal(opens, 2);
+  await render();
+  press();
+  await click("Close tab");
+  await wait();
+  assert.equal(opens, 2);
+  assert.equal(chord, undefined);
+  assert.equal(changed, undefined);
+  delete window.SteamClient;
+  delete host.VirtualKeyboardManager;
+  host.CreateBrowserView = original;
 });
 test("missing Steam view reports failure and dismount cleans up", async () => {
   DFL.Router.WindowStore = {};
